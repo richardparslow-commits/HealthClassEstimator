@@ -20,7 +20,7 @@ The question set is deliberately **carrier-, product-, and underwriting-route-ne
 10. Personal History — Criminal & Legal History
 11. Personal History — Aviation & Hazardous Avocations
 
-The canonical questions are in `js/intake-questions.js` and are rendered by `js/app.js`. The main question keys are unique across sections; repeated lists hold one record per event, condition, trip, prescription, relative, or activity. Branch questions are shown only when applicable. The question registry contains 141 unique top-level prompts and 125 potential follow-up fields across repeatable record types; neither number is a guaranteed per-applicant question count.
+The canonical questions are in `js/intake-questions.js` and are rendered by `js/app.js`. The main question keys are unique across sections; repeated lists hold one record per event, condition, trip, prescription, relative, or activity. Branch questions are shown only when applicable. The question registry contains 157 unique top-level prompts and 126 potential follow-up fields across repeatable record types; neither number is a guaranteed per-applicant question count.
 
 **Deduplication:** A date and complete record are collected once for each underlying fact. The last nicotine-use date can support 12-/36-month and five-year review windows; diagnoses and treatments support 2-/3-/5-/7-/10-year history review; alcohol/drug history, traffic incidents and criminal dispositions are likewise dated once. Review windows are informational; the neutral profile does not apply carrier-specific accept/reject logic.
 

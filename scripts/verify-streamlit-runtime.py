@@ -96,9 +96,18 @@ def tamper(directory):
 
 
 def lie_about_version(directory):
+    """Bump the recorded release by one so the artifact no longer matches it.
+
+    A release the manifest cannot read as a number is reported as a lying manifest
+    rather than crashing the harness (HCE-012).
+    """
     manifest_path = directory / "app_embedded.manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    manifest["hce_version"] = str(int(manifest["hce_version"]) + 1)
+    try:
+        bumped = int(manifest["hce_version"]) + 1
+    except (KeyError, TypeError, ValueError):
+        bumped = "999"
+    manifest["hce_version"] = str(bumped)
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 
@@ -159,7 +168,9 @@ def main():
         return 1
 
     cases = [
-        ("valid pair", expected_served(base), None),
+        # The valid-pair case is staged like every other one (HCE-012), so a run never
+        # imports the checkout it is judging in place.
+        ("valid pair", expected_served(base), lambda directory: None),
         ("tampered artifact", expected_refusal("the tampered artifact", tamper, "sha256"), tamper),
         ("missing artifact", expected_refusal("a missing artifact", remove("app_embedded.html"), "release:artifact"), remove("app_embedded.html")),
         ("missing manifest", expected_refusal("a missing manifest", remove("app_embedded.manifest.json"), "manifest"), remove("app_embedded.manifest.json")),

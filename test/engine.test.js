@@ -2,7 +2,10 @@
 const fs=require("fs"),path=require("path"),vm=require("vm"),assert=require("node:assert/strict");
 const root=path.resolve(__dirname,"..");
 const ctx=vm.createContext({Date,console});
-vm.runInContext(["rules","state","engine"].map(n=>fs.readFileSync(path.join(root,"js",n+".js"),"utf8")).join("\n")+"\nglobalThis.api={Engine,InterviewState,PRODUCT_RULES,BUILD_CHARTS,RULE_SOURCES};",ctx);
+// HCE-003: the carrier engine is a separate, never-shipped file. js/engine.js holds only
+// the neutral profile; js/underwriting-engine.js attaches Engine.run / Engine.compare, and
+// js/rules.js holds the carrier tables. The shipped artifact contains none of the three.
+vm.runInContext(["rules","state","engine","underwriting-engine"].map(n=>fs.readFileSync(path.join(root,"js",n+".js"),"utf8")).join("\n")+"\nglobalThis.api={Engine,InterviewState,PRODUCT_RULES,BUILD_CHARTS,RULE_SOURCES};",ctx);
 const {Engine,InterviewState,PRODUCT_RULES,BUILD_CHARTS,RULE_SOURCES}=ctx.api;
 const asOf="2026-10-08";
 const base={...InterviewState.empty(),productId:"banner_opterm",dob:"1991-10-08",sex:"male",state:"TX",faceAmount:500000,termYears:20,existingCoverage:0,existingCarrierCoverage:0,policyPurpose:"income",income:120000,replacement:"no",financing:"no",employment:"employed",occupation:"Office worker",hazardousOccupation:"no",aviation:"no",hazardousSports:"no",militaryDeployment:"no",forestersDeployment:"no",citizenship:"citizen",usResident:"yes",usSince:"1991-10-08",intentStay:"yes",foreignResidence:"no",travelHistory:"no",healthInsurance:"yes",nicotineHistory:"never",heightIn:70,weightLb:165,weightChange:"none",bpSys:120,bpDia:78,bpDate:"2026-09-01",bpBasis:"average_2yr",bpTreatment:"no",bpControl:"yes",cholTotal:190,cholHdl:60,cholDate:"2026-09-01",cholBasis:"average_2yr",cholTreatment:"no",medicalHistory:"no",medicalComplete:"yes",hospitalHistory:"no",surgeryHistory:"no",pendingCare:"no",activeSymptoms:"no",oxygen:"no",dialysis:"no",adlAssistance:"no",careFacility:"no",homeHealth:"no",terminalIllness:"no",substanceHistory:"no",marijuana:"none",priorInsuranceAdverse:"no",disabled:"no",medicationHistory:"no",medicationsComplete:"yes",drivingHistory:"no",drivingComplete:"yes",licenseStatus:"valid",criminalHistory:"no",criminalComplete:"yes",incarcerated:"no",pendingCharges:"no",probationCurrent:"no",paroleCurrent:"no",outstandingRestitution:"no",familyHistory:"no",familyComplete:"yes",historyConfirmed:"yes"};
@@ -54,7 +57,7 @@ const quantumRulesSource=fs.readFileSync(path.join(root,"js/rules.js"),"utf8");
 const quantumAgeControlRules=quantumRulesSource.replace(/("id": "fg_quantum",[\s\S]*?"ageBasis": )"unconfirmed"/,'$1"last"');
 ok(quantumAgeControlRules!==quantumRulesSource,"Independent state-guard test changes only its isolated age prerequisite");
 const quantumAgeContext=vm.createContext({Date,console});
-vm.runInContext([quantumAgeControlRules,...["state","engine"].map(n=>fs.readFileSync(path.join(root,"js",n+".js"),"utf8"))].join("\n")+"\nglobalThis.controlEngine=Engine;",quantumAgeContext);
+vm.runInContext([quantumAgeControlRules,...["state","engine","underwriting-engine"].map(n=>fs.readFileSync(path.join(root,"js",n+".js"),"utf8"))].join("\n")+"\nglobalThis.controlEngine=Engine;",quantumAgeContext);
 const quantumKnownAge=state=>quantumAgeContext.controlEngine.run("fg_quantum",{...clone(base),productId:"fg_quantum",state},{asOf});
 const quantumNYKnownAge=quantumKnownAge("NY"),quantumTXKnownAge=quantumKnownAge("TX");
 ok(!quantumNYKnownAge.issues.some(i=>i.id==="age_basis"),"NY guard test isolates state conflict from age review");
@@ -941,4 +944,30 @@ equal(tleAboveBoth.status,"unavailable","Amount above both editions keeps the pu
 ok(PRODUCT_RULES.moo_tle.sources.includes("M-TLE-HIGHLIGHT"),"TLE entry lists the highlight sheet");
 ok(!!RULE_SOURCES["M-TLE-HIGHLIGHT"]&&RULE_SOURCES["M-TLE-HIGHLIGHT"].sha256,"Highlight-sheet record is versioned with its digest");
 ok(PRODUCT_RULES.moo_tle.scopeNote.includes("highlight sheet"),"TLE scope note documents the unreconciled difference");
+// HCE-008: Flex build-level BMI bands are contiguous in [43,55], so no BMI in the
+// printed range falls into a gap and reads as no level.
+const flexLevelCase=(bmi)=>run("banner_flex",{heightIn:70,weightLb:bmi*70*70/703}).domains.build.level;
+for(const [bmi,expected] of [[43,1],[45.99,1],[45.995,1],[46,2],[48,2],[48.05,2],[48.5,3],[54,3]])equal(flexLevelCase(bmi),expected,"Flex BMI "+bmi+" maps to a level, with no gap in [43,55]");
+// HCE-009: Transamerica BMI edges use a symmetric 1e-4 window, so a value that lands
+// within epsilon of a band edge is reviewed rather than flipping class.
+for(const bmi of [16.9999,17,17.0001,28,28.00005])review("transamerica_super",{weightLb:bmi*70*70/703},"BMI near a printed edge is reviewed, never a silent class flip");
+equal(run("transamerica_super",{weightLb:17.0002*70*70/703}).domains.build.ceiling,"preferred_plus","A BMI just past the epsilon window is classified normally");
+// HCE-026: a null face amount is not coerced to zero, so existing coverage alone
+// cannot trip Quantum's total-line exclusion, and the Banner Flex age screens guard
+// a missing age.
+equal(run("fg_quantum",{dob:"",faceAmount:"",existingCoverage:2000000}).flags.includes("total_line"),false,"Quantum missing face does not fire total_line from existing coverage alone");
+equal(run("banner_flex",{dob:"",termYears:25}).flags.includes("flex_level_limits"),false,"Banner Flex missing age does not fire level-limit reviews");
+// HCE-017: the hospitalization "minor" indicator is collected and distinguishes the
+// UHL two-in-12-months screen from a routine observation stay.
+{
+  const uhlHosp = (hospitals) => run("uhl_otherterm", { uhlTermPlan: "simple20", termYears: 20, faceAmount: 25000, hospitalHistory: "yes", hospitals }).flags;
+  ok(uhlHosp([
+    { date: "2026-01-01", reason: "admission one", minor: "no" },
+    { date: "2026-02-01", reason: "admission two", minor: "no" },
+  ]).includes("uhl_hospitals"), "two non-minor hospitalizations in 12 months fail the UHL screen");
+  ok(!uhlHosp([
+    { date: "2026-01-01", reason: "observation only", minor: "yes" },
+    { date: "2026-02-01", reason: "admission", minor: "no" },
+  ]).includes("uhl_hospitals"), "a minor observation stay does not count toward the UHL screen");
+}
 console.log(`Passed ${checks} source-derived underwriting assertions.`);

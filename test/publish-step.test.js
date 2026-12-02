@@ -136,8 +136,8 @@ ok(push.script.includes("git diff --cached --quiet"), "and it knows the run wher
 ok(/STREAMLIT_DEPLOY_KEY/.test(push.script) && /STREAMLIT_PUSH_TOKEN/.test(push.script), "the push step reads both credentials");
 ok(/git remote set-url origin "git@github\.com:\$\{DEPLOYED_REPO\}\.git"/.test(push.script), "the key path pushes over SSH to the deployed repository");
 ok(/export GIT_SSH_COMMAND="ssh -i \$key -o IdentitiesOnly=yes/.test(push.script), "with the key in a file git is pointed at, never in the remote URL");
-ok(/http\.https:\/\/github\.com\/.extraheader=AUTHORIZATION/.test(push.script), "and the token path carries the token in a header rather than in a URL");
-ok(/git \$\{auth\[@\]\+"\$\{auth\[@\]\}"\} push/.test(push.script), "the push is an empty-safe array expansion before the subcommand — where `git -c` goes — because bash 3.2 fails on an empty array under `set -u` where bash 5 does not, and the key path pushes with no arguments at all");
+ok(/GIT_CONFIG_COUNT=1/.test(push.script) && /GIT_CONFIG_KEY_0/.test(push.script), "and the token path carries the header via git config environment variables, never on the command line");
+ok(/git push/.test(push.script) && !push.script.includes("-c "), "the push takes no credential arguments (the key is chosen by GIT_SSH_COMMAND and the token by GIT_CONFIG_*), so a failed push cannot echo either");
 
 /* --- the gate -------------------------------------------------------------- */
 

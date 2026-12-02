@@ -34,8 +34,18 @@ const path = require("path");
 const ROOT = path.resolve(__dirname, "..");
 
 function arg(name, fallback) {
+  // Supports both --key=value and --key value forms
+  const eqIdx = process.argv.findIndex(a => a.startsWith("--" + name + "="));
+  if (eqIdx >= 0) return process.argv[eqIdx].split("=")[1];
   const at = process.argv.indexOf("--" + name);
   return at > 0 ? process.argv[at + 1] : fallback;
+}
+
+function requireArg(name, val) {
+  if (val === undefined || val === "" || isNaN(Number(val)) || Number(val) < 1) {
+    console.error("ERROR: --" + name + " requires a positive integer value");
+    process.exit(1);
+  }
 }
 
 const CYCLES = Number(arg("cycles", 400));
@@ -43,6 +53,9 @@ const WORKERS = Number(arg("workers", 6));
 const ENTRY = arg("entry", "/");
 const SEED = Number(arg("seed", Date.now() % 100000));
 const OUT = arg("out", "/tmp/hce-qa");
+requireArg("cycles", CYCLES);
+requireArg("workers", WORKERS);
+requireArg("seed", SEED);
 fs.mkdirSync(OUT, { recursive: true });
 
 const TEXT_POOL = [

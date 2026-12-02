@@ -118,9 +118,33 @@ ok(/--dir needs a directory/.test(r.err),"--dir without a value says what it nee
 
 // 11. The exported scan is the one the command runs, so a direct caller cannot get a
 //     different answer from the same fixtures.
-const {findCdnReads}=require("../scripts/check-workflow-fetches.js");
-equal(findCdnReads(repoWorkflows).findings.length,0,"the exported scan finds nothing in the repository's workflows");
-equal(findCdnReads(path.join(dir,"both")).findings.map((f)=>path.basename(f.file)).join(","),"a.yml,b.yml","the exported scan reports every workflow file it read");
+const { findCdnReads, CDN, SCRIPT, missingPermissions } = require("../scripts/check-workflow-fetches.js");
+equal(findCdnReads(repoWorkflows).findings.length, 0, "the exported scan finds nothing in the repository's workflows");
+equal(findCdnReads(path.join(dir, "both")).findings.map((f) => path.basename(f.file)).join(","), "a.yml,b.yml", "the exported scan reports every workflow file it read");
 
-fs.rmSync(dir,{recursive:true,force:true});
+// The guard also scans helper scripts (js/mjs/py/sh), skipping only comment lines, so a
+// deployed copy read in code fails even though no workflow names it. This is what keeps
+// verify-streamlit-deployed.mjs from quietly reaching for the CDN again.
+{
+  const scriptsDir = path.join(dir, "scripts");
+  fs.mkdirSync(scriptsDir, { recursive: true });
+  fs.writeFileSync(path.join(scriptsDir, "reader.mjs"), 'const u = "https://raw.githubusercontent.com/o/r/main/app.html";\n');
+  fs.writeFileSync(path.join(scriptsDir, "comment.mjs"), "// https://raw.githubusercontent.com/o/r/main/app.html (documented, not a read)\n");
+  const found = findCdnReads(scriptsDir, SCRIPT, ["#", "//", "*", "/*"]);
+  equal(found.files.length, 2, "the scripts scan reads every script kind");
+  equal(found.findings.length, 1, "a script whose code names the CDN is a finding, a comment explaining it is not");
+  equal(path.basename(found.findings[0].file), "reader.mjs", "and the finding names the reader, not the comment");
+}
+
+// Every workflow must declare an explicit top-level permissions: block so GITHUB_TOKEN
+// never inherits the repository default scope.
+{
+  equal(missingPermissions(repoWorkflows).join(","), "", "every workflow in this repository declares top-level permissions");
+  const noPerms = path.join(dir, "noperms");
+  fs.mkdirSync(noPerms, { recursive: true });
+  fs.writeFileSync(path.join(noPerms, "ci.yml"), "name: ci\non:\n  push:\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n");
+  equal(missingPermissions(noPerms).join(","), "ci.yml", "a workflow without a top-level permissions block is reported");
+}
+
+fs.rmSync(dir, { recursive: true, force: true });
 console.log("Passed "+checks+" workflow-fetch assertions.");

@@ -173,8 +173,6 @@ input:focus, select:focus, textarea:focus {
 input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 input[type="number"]::-webkit-outer-spin-button, input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 
-.field-row { display: flex; gap: 14px; flex-wrap: wrap; }
-.field-row .field { flex: 1; min-width: 140px; }
 select:invalid { color: var(--muted); }
 
 /* ---- Results --------------------------------------------------------- */
@@ -485,7 +483,6 @@ html.oversized-frame .toast { position: sticky; bottom: 12px; }
   border: 0;
 }
 
-.table-scroll:focus-visible { outline: 3px solid #d79124; outline-offset: 3px; }
 
 @media print {
   .app-header, .steps-nav, .app-footer, .btn { display: none !important; }
@@ -511,13 +508,6 @@ html.oversized-frame .toast { position: sticky; bottom: 12px; }
 /* =========================================================================
  * Responsive / device fit — desktop, iPad, smartphone
  * ========================================================================= */
-/* Tables keep their natural column widths; on narrow screens the wrapper
-   scrolls horizontally instead of crushing columns or overflowing the page. */
-.table-scroll {
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-}
-
 /* Phones and small tablets (incl. iPad portrait at 768/820) */
 @media (max-width: 720px) {
   .app-header { padding: 12px 14px; }
@@ -546,7 +536,9 @@ html.oversized-frame .toast { position: sticky; bottom: 12px; }
   .footer-nav .btn { flex: 1 1 auto; }
 }
 
-/* Edition-specific event interview */
+/* The repeated-entry editors (conditions, medicines, hospitals, travel, driving,
+   criminal, family) each draw one fieldset per entry, so the applicant can see
+   where one record ends and the next begins. */
 .history-entry { border: 1px solid #c8d6df; border-radius: 8px; padding: 16px; margin: 18px 0; min-width: 0; }
 .history-entry legend { color: var(--navy); font-weight: 700; padding: 0 6px; }
 /* Another tab saved answers this one has not adopted. Always in the document and empty
@@ -559,7 +551,9 @@ html.oversized-frame .toast { position: sticky; bottom: 12px; }
 .reset-confirm-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .reset-error { color: var(--danger); font-weight: 600; margin-top: 10px; }
 .draft-notice-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-.source-panel,.migration-notice { background: #eef7f3; border-left: 4px solid var(--teal); padding: 12px; margin-bottom: 18px; }
+.migration-notice { background: #eef7f3; border-left: 4px solid var(--teal); padding: 12px; margin-bottom: 18px; }
+/* A draft this build could not read is kept aside so an unreadable save cannot cost
+   every answer; the applicant can read it, download it, or delete it here. */
 .kept-draft { margin: 0 0 18px; }
 .kept-draft summary { cursor: pointer; font-weight: 600; }
 .kept-draft .hint { font-size: 12px; color: var(--muted); margin: 10px 0 4px; }

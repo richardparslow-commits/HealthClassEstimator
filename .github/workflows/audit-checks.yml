@@ -13,6 +13,9 @@ on:
   # GitHub's execution of it — checkout, expression evaluation, and every step running.
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -21,6 +24,20 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
+      # Deterministic install from the committed lockfile, then fail on any
+      # high-severity known vulnerability in the (test-only) dependency set.
+      - name: Install the pinned Node dependencies and audit them
+        run: |
+          npm ci
+          npm audit --audit-level=high
+      # The deployment runs a Python wrapper whose own requirements are unpinned
+      # (streamlit>=1.66,<2), so the audit gate checks the live manifest set for
+      # known CVEs from both PyPI and OSV.
+      - name: Audit the deployed Streamlit requirement for CVEs
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check pip-audit
+          git clone --quiet --depth 1 https://github.com/richardparslow-commits/health_app.py /tmp/hce-downstream-reqs
+          pip-audit -r /tmp/hce-downstream-reqs/requirements.txt -s pypi -s osv
       - name: Source-derived underwriting checks
         run: npm test
       - name: Build standalone distribution
@@ -142,16 +159,18 @@ jobs:
   # which must not delay the checks above or hide their results if it fails.
   browser:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
-      # Deliberately not saved into package.json: the shipped app has no runtime or
-      # build dependencies, and a test-only browser should not become one.
+      # The browser is a pinned devDependency installed deterministically from the
+      # committed lockfile; the browser binaries themselves are downloaded once here.
       - name: Install Playwright and Chromium
         run: |
-          npm install --no-save playwright
+          npm ci
           npx playwright install --with-deps chromium
       # The suite visits /dist/app.html to check the deployment build it ships.
       - name: Build the single-file distribution

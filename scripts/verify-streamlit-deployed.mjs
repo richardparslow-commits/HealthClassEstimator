@@ -75,9 +75,11 @@
 */
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
 
 const require = createRequire(import.meta.url);
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -91,9 +93,13 @@ const MANIFEST_FILE = "app_embedded.manifest.json";
 const MANIFEST_ARTIFACT = "app_embedded.html";
 const MANIFEST_REF = "main";
 
-/** Where the deployed repository keeps the manifest for the artifact it serves. */
+/** Where the deployed repository keeps the manifest for the artifact it serves.
+ *  The default read uses a one-commit git fetch (see readManifestViaGit) rather than
+ *  raw.githubusercontent.com, which serves the previous commit for minutes after a push.
+ *  `--manifest` / STREAMLIT_MANIFEST_URL still point the comparison at a staging copy.
+ */
 function manifestUrlFor(repo, ref = MANIFEST_REF) {
-  return "https://raw.githubusercontent.com/" + repo + "/" + ref + "/" + MANIFEST_FILE;
+  return "https://api.github.com/repos/" + repo + "/contents/" + MANIFEST_FILE + "?ref=" + ref;
 }
 
 /** The sha256 and UTF-8 length of a document, which is what the manifest records.
@@ -147,6 +153,57 @@ async function readManifest({ url, fetchImpl = fetch, timeoutMs = 30000 }) {
       manifest: null,
       problem: "it could not be read (" + (error && error.message ? error.message : String(error)) + ")",
     };
+  }
+}
+
+/** Validate a parsed manifest record, returning the field problems (empty = valid). */
+function validateManifest(manifest) {
+  const problems = [];
+  if (!/^[0-9a-f]{64}$/.test(String(manifest.sha256 ?? "")))
+    problems.push("sha256 is " + JSON.stringify(manifest.sha256) + ", not a hex digest");
+  if (!Number.isInteger(manifest.bytes) || manifest.bytes <= 0)
+    problems.push("bytes is " + JSON.stringify(manifest.bytes) + ", not a size");
+  if (typeof manifest.hce_version !== "string")
+    problems.push("hce_version is " + JSON.stringify(manifest.hce_version) + ", not a release");
+  if (typeof manifest.artifact !== "string")
+    problems.push("artifact is " + JSON.stringify(manifest.artifact) + ", not a file name");
+  return problems;
+}
+
+/** Read the deployed repository's manifest at one commit with a shallow git fetch, so the
+ *  bytes compared can never straddle a push (the raw.githubusercontent.com CDN serves the
+ *  previous commit for minutes). `--manifest` / STREAMLIT_MANIFEST_URL bypass this for a
+ *  staging copy or a local test server, which readManifest handles.
+ */
+async function readManifestViaGit(repo, ref = MANIFEST_REF, { timeoutMs = 60000 } = {}) {
+  const dir = join(tmpdir(), "hce-manifest-" + repo.replace(/[^A-Za-z0-9._-]/g, "_") + "-" + Date.now());
+  mkdirSync(dir, { recursive: true });
+  const remote = "https://github.com/" + repo + ".git";
+  try {
+    const steps = [
+      ["init", "--quiet", dir],
+      ["-C", dir, "remote", "add", "origin", remote],
+      ["-C", dir, "fetch", "--quiet", "--depth", "1", "origin", ref],
+      ["-C", dir, "checkout", "--quiet", "--detach", "FETCH_HEAD"],
+    ];
+    for (const args of steps) {
+      const run = spawnSync("git", args, { encoding: "utf8", timeout: timeoutMs });
+      if (run.error || run.status !== 0) {
+        return { ok: false, url: remote, manifest: null, problem: "git could not fetch " + repo + " at " + ref + ": " + (run.error?.message || run.stderr || run.stdout || "unknown git error") };
+      }
+    }
+    const file = join(dir, MANIFEST_FILE);
+    if (!existsSync(file))
+      return { ok: false, url: remote, manifest: null, problem: repo + "@" + ref + " has no " + MANIFEST_FILE };
+    const manifest = JSON.parse(readFileSync(file, "utf8"));
+    const problems = validateManifest(manifest);
+    return problems.length
+      ? { ok: false, url: remote, manifest, problem: "it is not a manifest: " + problems.join("; ") }
+      : { ok: true, url: remote, manifest, problem: null };
+  } catch (error) {
+    return { ok: false, url: remote, manifest: null, problem: "it could not be read (" + (error && error.message ? error.message : String(error)) + ")" };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -753,8 +810,10 @@ async function main(argv) {
   const expectedVersion = String(args.expectedVersion ?? buildVersion());
   // The repository the app is served from, declared beside its URL, keeps its own record
   // of the artifact it publishes. `--manifest` (or STREAMLIT_MANIFEST_URL) points the
-  // comparison at a staging copy or a local server without editing the declaration.
-  const manifestUrl = args.manifest ?? process.env.STREAMLIT_MANIFEST_URL ?? manifestUrlFor(declared.repo);
+  // comparison at a staging copy or a local server without editing the declaration; the
+  // default reads the manifest at one commit with a shallow git fetch instead of the
+  // stale raw.githubusercontent.com CDN.
+  const explicitManifest = args.manifest ?? process.env.STREAMLIT_MANIFEST_URL;
   const { chromium } = require("playwright");
   const browser = await chromium.launch({ headless: true, ...(process.env.HCE_BROWSER_PATH ? { executablePath: process.env.HCE_BROWSER_PATH } : {}) });
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
@@ -774,7 +833,7 @@ async function main(argv) {
   try {
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: Math.min(args.timeoutMs, 60000) });
     const observed = await observe(page, args.timeoutMs, consoleErrors);
-    const deployedManifest = await readManifest({ url: manifestUrl });
+    const deployedManifest = explicitManifest ? await readManifest({ url: explicitManifest }) : await readManifestViaGit(declared.repo, MANIFEST_REF);
     const result = verdict({ expectedVersion, observed, deployedManifest });
     // Everything else the host page said is reported, never fatal: it belongs to
     // Streamlit's shell (analytics, user details), not to the tool this check is about.
@@ -798,4 +857,4 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     });
 }
 
-export { observe, SLEEP, MARKERS, carriesEstimator, readManifest, manifestUrlFor, digestOf };
+export { observe, SLEEP, MARKERS, carriesEstimator, readManifest, readManifestViaGit, manifestUrlFor, digestOf };

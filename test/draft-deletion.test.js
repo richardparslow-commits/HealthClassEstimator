@@ -621,6 +621,71 @@ const check=(actual,expected,label)=>{assert.equal(actual,expected,label);checks
     await s.context.close();
   }
 
+  // HCE-015: a draft older than 24 hours is purged on load and surfaces a non-PHI notice.
+  {
+    const s=await scenario({current:JSON.stringify(CURRENT)});
+    await s.page.evaluate(()=>localStorage.setItem("draftSavedAt",new Date(Date.now()-25*60*60*1000).toISOString()));
+    await s.page.reload();
+    await s.page.locator("#dob").waitFor();
+    await s.page.waitForTimeout(200);
+    const after=await s.storage();
+    check(after.hce_state_v2,null,"a draft older than 24 hours is purged on load (HCE-015)");
+    const notice=await s.page.locator(".migration-notice").innerText().catch(()=>null);
+    check(notice!==null&&/24 hours|more than a day|expired/i.test(notice),true,"the expiry is surfaced with a non-PHI notice (HCE-015)");
+    await s.context.close();
+  }
+  // HCE-015: the kept-aside quarantine list is bounded to three entries when a new
+  // unreadable draft is written; oldest are evicted.
+  {
+    const s=await scenario({});
+    await s.page.evaluate(()=>{
+      const recent=()=>new Date(Date.now()-60*60*1000).toISOString();
+      localStorage.setItem("hce_state_v2_unreadable",JSON.stringify(
+        Array.from({length:5},(_,i)=>({key:i%2?"hce_state_v1":"hce_state_v2",raw:'{"broken":'+i+'}',savedAt:recent()}))
+      ));
+      localStorage.setItem("hce_state_v2",'{"broken":'); // an unreadable current draft triggers a new quarantine write
+    });
+    await s.page.reload();
+    await s.page.locator("#dob").waitFor();
+    await s.page.waitForTimeout(200);
+    const kept=await s.page.evaluate(()=>JSON.parse(localStorage.getItem("hce_state_v2_unreadable")||"[]"));
+    check(Array.isArray(kept)&&kept.length<=3,true,"the kept-aside list is bounded to three entries (HCE-015)");
+    await s.context.close();
+  }
+  // HCE-015: a kept-aside record older than a day is evicted on the next quarantine write.
+  {
+    const s=await scenario({});
+    await s.page.evaluate(()=>{
+      const old=()=>new Date(Date.now()-25*60*60*1000).toISOString();
+      const recent=()=>new Date(Date.now()-60*60*1000).toISOString();
+      localStorage.setItem("hce_state_v2_unreadable",JSON.stringify([
+        {key:"hce_state_v2",raw:'{"old":',savedAt:old()},
+        {key:"hce_state_v1",raw:'{"r1":',savedAt:recent()},
+        {key:"hce_state_v2",raw:'{"r2":',savedAt:recent()},
+        {key:"hce_state_v1",raw:'{"r3":',savedAt:recent()}
+      ]));
+      localStorage.setItem("hce_state_v2",'{"broken":');
+    });
+    await s.page.reload();
+    await s.page.locator("#dob").waitFor();
+    await s.page.waitForTimeout(200);
+    const kept=await s.page.evaluate(()=>JSON.parse(localStorage.getItem("hce_state_v2_unreadable")||"[]"));
+    check(!kept.some(r=>/old/.test(r.raw||"")),true,"a kept-aside record older than a day is evicted (HCE-015)");
+    check(kept.length<=3,true,"kept-aside stays within the cap after eviction (HCE-015)");
+    await s.context.close();
+  }
+  // HCE-015: a recovery copy that survived a reload is surfaced, not left silent.
+  {
+    const s=await scenario({current:JSON.stringify(CURRENT)});
+    await s.page.evaluate((raw)=>sessionStorage.setItem("hce_delete_recovery",JSON.stringify({stagedAt:new Date().toISOString(),records:[{key:"hce_state_v2",raw}]})),JSON.stringify(CURRENT));
+    await s.page.reload();
+    await s.page.locator("#dob").waitFor();
+    await s.page.waitForTimeout(200);
+    const notice=await s.page.locator(".migration-notice").innerText().catch(()=>null);
+    check(notice!==null&&/recovery copy/i.test(notice),true,"a lingering recovery copy is surfaced on load (HCE-015)");
+    await s.context.close();
+  }
+
   check(external.length,0,"no applicant data is sent anywhere: "+JSON.stringify(external.slice(0,3)));
   await browser.close();
   await new Promise(resolve=>server.close(resolve));
