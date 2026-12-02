@@ -467,6 +467,15 @@ function run(args) {
   ok(/streamlit\.app/.test(declared.deployedUrl), "which is the Streamlit deployment");
   equal(declared.repo, "richardparslow-commits/health_app.py", "alongside the repository it serves from");
 
+// The manifest the check reads is fetched at one commit with git, never from the
+// stale raw.githubusercontent.com CDN (HCE-004).
+const deployedScript = fs.readFileSync(path.join(root, "scripts", "verify-streamlit-deployed.mjs"), "utf8");
+// The manifest the default path reads comes from a shallow git fetch, and the URL
+// the script constructs for an explicit manifest is api.github.com — never the stale
+// raw.githubusercontent.com CDN. The string may still appear in comments explaining
+// why the CDN is avoided, so assert on the actual fetch target, not the word.
+ok(!deployedScript.includes('"https://raw.githubusercontent.com/'), "the deployed-app check never reads the manifest over the stale CDN (HCE-004)");
+
   const bare = await run(["--url", base + "/awake"]);
   equal(bare.status, 0, "with no --expect-version the build's own release is the expectation");
   ok(new RegExp('release "' + VERSION + '"').test(bare.out), "which is read from index.html");

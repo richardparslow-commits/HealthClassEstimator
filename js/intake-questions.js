@@ -213,6 +213,7 @@ const IntakeQuestions = (() => {
         Q("hospitalHistory","Have you ever been hospitalized for a medical condition, beyond routine childbirth?"),
         R("hospitals","Hospital admission",[
           Q("date","Admission date","date"),Q("reason","Reason and outcome","textarea"),
+          Q("minor","Was this stay for a minor condition only (routine observation, no surgery)?","yn"),
           Q("facility","Facility name and city/state (optional)","text")
         ],{when:yes("hospitalHistory")}),
         Q("surgeryHistory","Have you ever had surgery, medical procedures, or weight-loss surgery?"),

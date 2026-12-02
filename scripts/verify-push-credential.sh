@@ -82,16 +82,21 @@ fi
 
 # Chosen exactly as the release push chooses it, so the credential proved here is the one
 # that will publish.
-auth=()
+unset_key=''
+cleanup() { if [ -n "$unset_key" ]; then rm -f "$unset_key"; fi; }
+trap cleanup EXIT
 if [ -n "${STREAMLIT_DEPLOY_KEY:-}" ]; then
-  key="${RUNNER_TEMP:-/tmp}/streamlit_preflight_key"
+  key="${RUNNER_TEMP:-/tmp}/streamlit_deploy_key"
   printf '%s\n' "$STREAMLIT_DEPLOY_KEY" > "$key"
   chmod 600 "$key"
+  unset_key="$key"
   export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o BatchMode=yes"
   remote="git@github.com:${DEPLOYED_REPO}.git"
   echo "Proving the deploy key can push to ${DEPLOYED_REPO}."
 else
-  auth=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$STREAMLIT_PUSH_TOKEN" | base64 -w0)")
+  export GIT_CONFIG_COUNT=1
+  export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+  export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$STREAMLIT_PUSH_TOKEN" | base64 -w0)"
   remote="https://github.com/${DEPLOYED_REPO}.git"
   echo "Proving STREAMLIT_PUSH_TOKEN can push to ${DEPLOYED_REPO}."
 fi
@@ -100,7 +105,7 @@ fi
 # tested is absent.
 export GIT_TERMINAL_PROMPT=0
 set +e
-output="$(cd "$repo_dir" && git ${auth[@]+"${auth[@]}"} push --dry-run "$remote" HEAD:refs/heads/preflight-credential-check 2>&1)"
+output="$(cd "$repo_dir" && git push --dry-run "$remote" HEAD:refs/heads/preflight-credential-check 2>&1)"
 status=$?
 set -e
 

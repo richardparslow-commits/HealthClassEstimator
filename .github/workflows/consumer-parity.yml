@@ -151,7 +151,7 @@ jobs:
         run: |
           set -o pipefail
           status=0
-          node scripts/check-consumer-parity.js --consumer "$CONSUMER" \
+          node scripts/check-consumer-parity.js --consumer "$CONSUMER" --strict-scripts \
             --deployment-out deployment.txt 2>&1 | tee -a parity.txt || status=$?
           # First line: the repository the declaration names. Second: the commit the
           # page stated, empty when it stated none — which the alert reports as a run

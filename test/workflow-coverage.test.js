@@ -209,6 +209,11 @@ equal(trigger("on:\n  push:\n    branches-ignore: [main]\n"), false, "excluding 
 equal(trigger("on:\n  push:\n    branches: [main]\n  pull_request:\n    branches: [release]\n"), true, "another trigger's branch filter is not read as the push's");
 equal(trigger("on:\n  pull_request:\n"), false, "pull_request alone does not cover a push to main");
 equal(trigger("on:\n  schedule:\n    - cron: \"0 0 * * *\"\n"), false, "a schedule does not cover main");
+equal(trigger("on: [push, pull_request]\n"), true, "an inline trigger list that includes push covers main");
+equal(trigger("on: {push: {branches: [main]}}\n"), true, "an inline push mapping covering main is read");
+equal(trigger("on: {push: {branches: [release]}}\n"), false, "an inline push mapping to another branch does not cover main");
+equal(trigger("on: push\n"), true, "a bare inline push trigger covers main");
+equal(trigger("on: [pull_request]\n"), false, "an inline list without push does not cover main");
 equal(runsOnPushToMain("name: x\njobs:\n"), false, "a workflow with no on: block does not cover main");
 
 /* --- this repository ------------------------------------------------------ */
@@ -253,7 +258,7 @@ equal(
   "npm run build, npm run test:deployed, npm run test:ui",
   "and the browser job holds only the installer, the build and the two suites that need a browser: " + browserCommands.join(", ")
 );
-ok(/npm install --no-save playwright/.test(browser), "which installs playwright without adding it to the project's dependencies");
+ok(/npm ci/.test(browser), "and installs the pinned browser deterministically from the committed lockfile");
 ok(/npx playwright install --with-deps chromium/.test(browser), "and the browser it drives");
 ok(browser.indexOf("npm run build") < browser.indexOf("npm run test:ui"), "and builds dist/app.html before the suite that visits it");
 ok(/npm run test:ui/.test(browser), "then runs the interview flows");

@@ -138,6 +138,17 @@ throws(() => render("${{ open"), /unterminated/, "an unterminated expression is 
 throws(() => render("${{ }}"), /empty `\$\{\{ \}\}` expression/, "an empty expression is refused");
 throws(() => render("${{ mystery() }}"), /unknown function/, "an unknown function is refused by the renderer too");
 
+/* --- value functions, relational operators and index access (HCE-022) ------- */
+
+equal(render("${{ toJSON(needs) }}", { needs: { a: 1, b: "x" } }), '{"a":1,"b":"x"}', "toJSON renders the JSON of a context value");
+equal(evaluate("${{ github.run_number >= 5 }}", { github: { run_number: 5 } }), true, ">= compares numerically");
+equal(evaluate("${{ github.run_number < 5 }}", { github: { run_number: 5 } }), false, "< compares numerically");
+equal(evaluate("${{ github.run_number <= 5 }}", { github: { run_number: 5 } }), true, "<= includes the boundary");
+equal(evaluate("${{ contains(github.ref, 'main') }}", { github: { ref: "refs/heads/main" } }), true, "contains(...) is evaluated");
+equal(evaluate("${{ startsWith(github.ref, 'refs/heads/') }}", { github: { ref: "refs/heads/main" } }), true, "startsWith(...) is evaluated");
+equal(evaluate("${{ steps['check']['outcome'] == 'success' }}", { steps: { check: { outcome: "success" } } }), true, "bracket index access reads a context value");
+equal(evaluate("${{ github['ref'] == 'refs/heads/main' }}", { github: { ref: "refs/heads/main" } }), true, "a single bracket index reads a context value");
+
 /* --- the real conditions, in every run shape ------------------------------ */
 
 const readback = readStep(workflow, "deploy", "Read back what the deployed repository now holds");

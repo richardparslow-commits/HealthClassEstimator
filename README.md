@@ -29,7 +29,7 @@ npm run verify:deployed
 npm run verify:deployed -- --json-out deployed.json   # the same verdict, written for the alert
 ```
 
-The standalone output is `dist/app.html`. The builder includes rules, the declarative intake questionnaire, state, engine and UI in that order and stamps the same release version as `index.html`. `npm run release:artifact` writes the Streamlit pair: `app_embedded.html` (the same bytes as `dist/app.html`) plus `app_embedded.manifest.json`, the sha256/size/version/builder record the deployed repository verifies before it serves anything.
+The standalone output is `dist/app.html`. The builder inlines the carrier-neutral intake questionnaire, state, engine and UI in that order and stamps the same release version as `index.html`. The carrier tables and carrier scoring screens (`js/rules.js`, `js/underwriting-engine.js`) are internal (HCE-003): they are loaded only by the test suite, never by any shipped artifact, so an applicant's page carries no insurer-specific underwriting content. `npm run release:artifact` writes the Streamlit pair: `app_embedded.html` (the same bytes as `dist/app.html`) plus `app_embedded.manifest.json`, the sha256/size/version/builder record the deployed repository verifies before it serves anything.
 
 The second command must be run with the deployed interpreter, not whatever `python3` happens to be: the check fails when the Python running it is not the one the deployment declares. The deployed app's interpreter is declared once, in `richardparslow-commits/health_app.py`'s `.python-version` (`3.12`): a local checkout, this repository's deploy and canary workflows (`python-version-file`), and the dev container all read or match that one file, and `verify-streamlit-live.py` fails when the interpreter running it is not the declared one. Streamlit Community Cloud is the exception it cannot be — Cloud chooses the interpreter in the app's Advanced settings and ignores version files — so the declaration is the instruction for that setting, and the deployed README says so plainly instead of implying a file controls it.
 
@@ -350,8 +350,9 @@ presentation helpers. `.klass-chip`, `.btn-print`, `.step-num` and `.no-print` w
 in the same position: referenced nowhere, or only ever as part of a longer name
 (`btn-print-ack`).
 
-The stylesheet is 464 lines instead of 905 and the standalone build is 238,132
-bytes instead of 253,914 (Release 80 identifies these bytes). **No underwriting,
+The stylesheet is 567 lines instead of 905 and the standalone build is 147,826
+bytes (238,132 at Release 80) — and, since HCE-003, it carries no carrier content
+at all: the standalone artifact is 147,826 bytes for Release 90, sha256 `7b5d77615b27c49402180a322fad8c3ce7fb584c241932adaf76a44538b0211e`, and the manifest `app_embedded.manifest.json` records the same sha256/size/version/builder triple the deployed repository verifies before it serves anything. **No underwriting,
 rules, state, engine or interview behaviour changed**, and no applicant-visible
 rendering changed either: both builds were rendered in a browser and the computed
 style of every element — 341 at the acknowledgment gate, 279 on the medical-history

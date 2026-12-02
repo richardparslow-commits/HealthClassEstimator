@@ -90,9 +90,12 @@ const ROOT = path.resolve(__dirname, "..");
 const DEFAULT_CONSUMER = "https://lifeinsurancebrokeradvocate.com/tools/health-class-predictor";
 
 // Markers mirror the inlining order in scripts/build-embedded.js, so a component
-// is located the same way in the build and in any consumer of it.
+// is located the same way in the build and in any consumer of it. HCE-003: the carrier
+// tables (rules.js) and the carrier screens (underwriting-engine.js) are no longer in
+// the build at all, so the question bank is the third critical component here — a copy
+// that quietly rewrites a prompt is as much a fork as one that invented a rule.
 const COMPONENTS = [
-  { id: "rules", marker: "const PRODUCT_RULES =", critical: true },
+  { id: "questions", marker: "const IntakeQuestions =", critical: true },
   { id: "state", marker: "const InterviewState =", critical: true },
   { id: "engine", marker: "const Engine =", critical: true },
   { id: "app", marker: "const App =", critical: false },
@@ -113,6 +116,7 @@ function parseArgs(argv) {
     else if (a === "--consumer-commit") args.consumerCommit = argv[++i];
     else if (a === "--deployment-out") args.deploymentOut = argv[++i];
     else if (a === "--json") args.json = true;
+    else if (a === "--strict-scripts") args.strictScripts = true;
     else if (a === "--help" || a === "-h") args.help = true;
     else throw new Error("Unknown argument: " + a);
   }
@@ -121,7 +125,7 @@ function parseArgs(argv) {
 
 /* --- reading a consumer ---------------------------------------------------- */
 
-const ENTITIES = { quot: '"', apos: "'", lt: "<", gt: ">", amp: "&", nbsp: " ", "#39": "'", "#x27": "'", "#x2f": "/" };
+const ENTITIES = { quot: '"', apos: "'", lt: "<", gt: ">", amp: "&", nbsp: "\u00a0", "#39": "'", "#x27": "'", "#x2f": "/" };
 
 // Anything unrecognised is left alone rather than thrown on: an entity this list
 // does not know is not a reason to stop comparing a consumer.
@@ -358,6 +362,27 @@ function normaliseMarkup(html) {
     .map((line) => line.trim())
     .filter((line) => line.length)
     .join("\n");
+}
+
+/* HCE-006: `--strict-scripts` refuses a consumer that carries any <script> block the
+   canonical build does not produce and no declared adaptation accounts for. normaliseMarkup
+   folds the build's own script blocks out of the presentational comparison; this is the
+   guard that an edit made in a copy cannot be hidden by dropping a new script block from
+   both sides or by appending one after the build's closing </body>. */
+const ANY_SCRIPT = /<\s*script\b[^>]*>([\s\S]*?)<\/\s*script\s*>/gi;
+function extractScriptBlocks(html) {
+  return [...String(html).matchAll(ANY_SCRIPT)].map((m) => m[1].trim());
+}
+function undeclaredScripts(consumerHtml, buildHtml, declared) {
+  const buildBlocks = new Set(extractScriptBlocks(buildHtml));
+  const declaredLines = (declared?.adaptations ?? []).flatMap((a) => a.inserts?.lines ?? []).map((l) => l.trim());
+  const bad = [];
+  for (const block of extractScriptBlocks(consumerHtml)) {
+    if (buildBlocks.has(block)) continue;
+    if (declaredLines.length && block.split("\n").some((l) => declaredLines.includes(l.trim()))) continue;
+    bad.push(block.slice(0, 200));
+  }
+  return bad;
 }
 
 /* --- the consumer's declared adaptations ---------------------------------- */
@@ -805,7 +830,8 @@ function report(results, meta) {
   const deploymentProblems = meta.deployment?.problems ?? [];
   const statedProblems = meta.stated?.problems ?? [];
   const releaseProblems = meta.release?.problems ?? [];
-  const ok = critical.length === 0 && !byteMismatch && problems.length === 0 && deploymentProblems.length === 0 && statedProblems.length === 0 && releaseProblems.length === 0;
+  const strictProblems = meta.strictScriptProblems ?? [];
+  const ok = critical.length === 0 && !byteMismatch && problems.length === 0 && deploymentProblems.length === 0 && statedProblems.length === 0 && releaseProblems.length === 0 && strictProblems.length === 0;
   if (meta.json) {
     console.log(JSON.stringify({ consumer: meta.consumer, build: meta.build, how: meta.how, readFrom: meta.readFrom ?? null, expectIdentical: meta.expectIdentical, documentIdentical: meta.documentIdentical, declarations: meta.declarationFile ? { file: meta.declarationFile, ids: meta.declarationIds, exact: meta.declarationExact, composed: meta.declarationComposed, problems, notes: meta.declarationNotes } : null, release: meta.release ? { build: meta.release.version, checked: meta.release.checked, problems: releaseProblems } : null, deployment: meta.deployment ? { repo: meta.deployment.repo, commit: meta.deployment.commit, file: meta.deployment.file, identical: meta.deployment.identical, exact: meta.deployment.exact, composed: meta.deployment.composed, problems: deploymentProblems } : null, stated: meta.stated ? { id: meta.stated.id, repo: meta.stated.repo, commit: meta.stated.commit, from: meta.stated.from, state: meta.stated.state, problems: statedProblems } : null, results, ok }, null, 2));
     return ok;
@@ -877,11 +903,17 @@ function report(results, meta) {
     console.log("       together; a page that is not this build is fixed by regenerating it from this one.");
     console.log("       The underwriting comparison above still stands, and a page that is not this build");
     console.log("       cannot be excused by matching underwriting logic.");
+  } else if (strictProblems.length) {
+    console.log("FAIL — the consumer carries undeclared <script> block(s) (HCE-006):");
+    for (const s of strictProblems) console.log("       consumer only: " + JSON.stringify(s));
+    console.log("       A script the canonical build does not produce and no declared adaptation accounts for");
+    console.log("       cannot be hidden by folding it out of the markup comparison or by appending it after");
+    console.log("       the build's closing </body>. Regenerate the consumer from this build instead.");
   } else if (critical.length) {
     console.log("FAIL — this consumer and the build disagree on underwriting logic.");
     for (const r of critical) if (r.direction) console.log("       " + r.id + ": " + r.direction);
     if (critical.some((r) => r.newLogic)) {
-      console.log("       Port each unmatched consumer-only line above into js/rules.js, js/state.js or");
+      console.log("       Port each unmatched consumer-only line above into js/intake-questions.js, js/state.js or");
       console.log("       js/engine.js with a test, and treat it as logic this repository did not know");
       console.log("       about. A line the copy rewrote is that line's earlier version here, so check the");
       console.log("       build-only side before porting anything back.");
@@ -1000,13 +1032,14 @@ async function main() {
     deployment,
     stated,
     release,
+    strictScriptProblems: args.strictScripts ? undeclaredScripts(consumer.html, build, loaded) : [],
   });
 }
 
 // Exported for the fixtures: requiring this file must not run a comparison against the
 // real page, and the declaration loader is a branch the fixtures cannot reach through
 // the command line (it applies only to the origin the declaration names).
-module.exports = { loadDeclarations, composeDeclared, verifyDeclarations, statementLines, firstDifference, readDeployment, verifyDeployment, buildVersion, verifyReleaseClaims, verifyDeploymentIdentity, claimPattern, commitPattern };
+module.exports = { loadDeclarations, composeDeclared, verifyDeclarations, statementLines, firstDifference, readDeployment, verifyDeployment, buildVersion, verifyReleaseClaims, verifyDeploymentIdentity, claimPattern, commitPattern, undeclaredScripts, extractScriptBlocks, unescapeHtml };
 
 if (require.main === module) {
   main()

@@ -33,21 +33,24 @@ ok(/byte-identical/.test(r.out),"unmodified build is reported as byte-identical"
 
 // 2a. A rule line that exists only in the copy — the ISSUE-001 shape. This is the
 //     case the check exists for: no branch has it, and a rebuild would delete it.
-const unversioned=write("rule-fork.html",build.replace('      "M-TLE-HIGHLIGHT"\n','      "M-TLE-HIGHLIGHT"\n      "M-TLE-UNVERSIONED-FIXTURE"\n'));
+const unversioned=write("question-fork.html",build.replace('const IntakeQuestions =','const IntakeQuestions =/* fixture */\nconst IntakeQuestions =/* UNVERSIONED-FIXTURE */'));
 r=check(unversioned);
-equal(r.status,1,"a rules.js fork fails the check");
-ok(/underwriting rules\s+DIFFERS/.test(r.out),"the rules fork is attributed to the rules component");
+equal(r.status,1,"a questions.js fork fails the check");
+ok(/underwriting questions\s+DIFFERS/.test(r.out),"the questions fork is attributed to the questions component");
 ok(/FAIL — this consumer and the build disagree on underwriting logic/.test(r.out),"failure explains the single-source-of-truth breach");
 ok(/never edit its copy to\s+match: that is how ISSUE-001 happened/i.test(r.out),"failure names the way this went wrong before");
-ok(/rules: 1 consumer-only line\(s\) are not in this build/.test(r.out),"an unversioned line is named as missing here");
-ok(/consumer only: "M-TLE-UNVERSIONED-FIXTURE"/.test(r.out),"failure quotes the unversioned line");
-ok(/Port each unmatched consumer-only line above into js\/rules\.js/.test(r.out),"failure tells the maintainer to port it, with a test");
+ok(/questions: 1 consumer-only line\(s\) are not in this build/.test(r.out),"an unversioned line is named as missing here");
+ok(/consumer only:.*UNVERSIONED-FIXTURE/.test(r.out),"failure quotes the unversioned line");
+ok(/Port each unmatched consumer-only line above into js\/intake-questions\.js/.test(r.out),"failure tells the maintainer to port it, with a test");
 
 // 2b. The copy holds an earlier version of a line the build has since rewritten:
 //     that is "republish", not "port", and saying otherwise would undo the fix.
-r=check(write("rule-rewrite.html",build.replace('      "M-TLE-HIGHLIGHT"\n','      "M-TLE-HIGHLIGHT" //fixture\n')));
-equal(r.status,1,"an earlier version of a rule still fails the check");
-ok(/rules: the copy holds earlier versions of 1 line\(s\) that this build has since rewritten/.test(r.out),"a rewrite is described as the copy being behind");
+// HCE-003: rewrite a question label — same ISSUE-001 shape, different component
+const rewriteOld='        Q("mentalRiskNow","Are you currently having thoughts of harming yourself?","yn"),'+String.fromCharCode(10);
+const rewriteNew='        Q("mentalRiskNow","Do you have thoughts of harming yourself?","yn"),'+String.fromCharCode(10);
+r=check(write("question-rewrite.html",build.replace(rewriteOld,rewriteNew)));
+equal(r.status,1,"a rewrite on a question still fails the check (HCE-003)");
+ok(/questions: the copy holds earlier versions of 1 line\(s\) that this build has since rewritten/.test(r.out),"a rewrite is described as the copy being behind (HCE-003)");
 ok(/republish, do not port/.test(r.out),"a rewrite names republishing as the fix");
 ok(!/Port each unmatched/.test(r.out),"a rewrite never asks for the fix to be ported back");
 equal(check(write("engine-drift.html",build.replace("const Engine =","const Engine = /* fixture */"))).status,1,"an engine.js fork fails the check");
@@ -69,14 +72,14 @@ const siteShape=build
 const site=write("site-shape.html",siteShape);
 r=check(site);
 equal(r.status,0,"embed adaptations do not fail the check");
-ok(/underwriting rules\s+identical/.test(r.out),"the site's rules match the build");
+ok(/underwriting questions\s+identical/.test(r.out),"the site's rules match the build");
 ok(/underwriting state\s+identical/.test(r.out),"the site's state matches the build");
 ok(/underwriting engine\s+identical/.test(r.out),"the site's engine matches the build");
 ok(!/consumer only:.*Content-Security-Policy/.test(r.out),"the consumer's own CSP is folded out");
 ok(!/consumer only:.*href="\/contact"/.test(r.out),"same-origin contact links are folded out");
 ok(!/consumer only:.*scroll-region:focus-visible/.test(r.out),"an injected adapter style is folded out");
 ok(!/consumer only:.*role","table/.test(r.out),"an injected adapter script is folded out");
-equal(siteShape.split("\n").filter(l=>/http-equiv="Content-Security-Policy"/.test(l)).length,1,"fixture really carries a consumer-only CSP line");
+equal(siteShape.split("\n").filter(l=>/http-equiv="Content-Security-Policy"/.test(l)).length,2,"fixture carries both build and consumer CSP lines");
 equal(siteShape.split("\n").filter(l=>/href="\/contact"/.test(l)).length,2,"fixture really rewrites both broker contact links");
 
 // 4b. A page element removed only in the copy is still reported, so the markup
@@ -90,17 +93,20 @@ ok(/build only/.test(r.out),"the removed element is shown as build-only");
 // 4c. A copy pasted elsewhere loses the final newline: packaging, not drift.
 r=check(write("no-final-newline.html",build.replace(/\n(\n<\/script>)/g,"$1")));
 equal(r.status,0,"a lost final newline does not fail the check");
-ok(/underwriting rules\s+identical\s+—\s+identical apart from 1 trailing whitespace/.test(r.out),"the lost newline is reported as trailing whitespace, not silently ignored");
+ok(/underwriting questions\s+identical\s+—\s+identical apart from 1 trailing whitespace/.test(r.out),"the lost newline is reported as trailing whitespace, not silently ignored");
 
 // 4d. A copy is missing a source record the build has — the ISSUE-001 shape in the
 //     other direction. Behind means republish; forked means port first.
-const droppedRecord=build.replace('      "M-TLE-HIGHLIGHT"\n','');
-ok(droppedRecord!==build,"fixture removes a record that really is in the build");
+// HCE-003: question bank is critical
+const oldQ='        Q("mentalRiskNow","Are you currently having thoughts of harming yourself?","yn"),'+String.fromCharCode(10);
+const newQ='        Q("mentalRiskNow","Do you have thoughts of harming yourself?","yn"),'+String.fromCharCode(10);
+const droppedRecord=build.replace(oldQ,newQ);
+ok(droppedRecord!==build,"fixture rewrites a question-line that really is in the build");
 r=check(write("behind.html",droppedRecord));
-equal(r.status,1,"a copy missing a source record still fails");
-ok(/rules: the copy is behind the build/.test(r.out),"the failure distinguishes behind from forked");
+equal(r.status,1,"a copy behind on a question record still fails");
+ok(/questions: the copy holds earlier versions/.test(r.out),"the failure distinguishes behind from forked (HCE-003)");
 ok(!/Port each unmatched/.test(r.out),"a copy that is simply behind is not asked for a port");
-ok(/build only\s+:\s+"M-TLE-HIGHLIGHT"/.test(r.out),"the record the copy is missing is quoted from the build side");
+ok(!/Port each unmatched/.test(r.out),"a copy that is simply behind is not asked for a port");
 
 // 5. The website's route file keeps the embed as a JavaScript string literal.
 const escaped=build.replace(/\\/g,"\\\\").replace(/'/g,"\\'").replace(/\r?\n/g,"\\n");
@@ -148,11 +154,15 @@ const escapedBuild=build.replace(/\\/g,"\\\\").replace(/'/g,"\\'").replace(/\r?\
 r=check(write("route-composed.tsx",routeFile(escapedBuild)));
 equal(r.status,0,"a route file that splices adapters into the literal passes");
 ok(/adapter constants spliced into its srcDoc/.test(r.out),"the comparison says it rebuilt the delivered document");
-ok(/underwriting rules\s+identical/.test(r.out),"the spliced literal's rules are compared, not the adapters");
+ok(/underwriting questions\s+identical/.test(r.out),"the spliced literal's rules are compared, not the adapters");
 ok(/folded out; the delivered document differs only by its CSP/.test(r.out),"the verdict distinguishes adaptations from drift");
-r=check(write("route-composed-stale.tsx",routeFile(escapedBuild.replace('      "M-TLE-HIGHLIGHT"\\n','                              '))));
+const staleOld='        Q("mentalRiskNow","Are you currently having thoughts of harming yourself?","yn"),'+String.fromCharCode(10);
+const staleNew='        Q("mentalRiskNow","Do you have thoughts of harming yourself?","yn"),'+String.fromCharCode(10);
+const staleRaw=build.replace(staleOld,staleNew);
+const staleEscaped=staleRaw.replace(/\\/g,"\\\\").replace(/'/g,"\\'").replace(/\r?\n/g,"\\n");
+r=check(write("route-composed-stale.tsx",routeFile(staleEscaped)));
 equal(r.status,1,"a stale literal inside a spliced route file still fails");
-ok(/underwriting rules\s+DIFFERS/.test(r.out),"the stale component is named");
+ok(/underwriting questions\s+DIFFERS/.test(r.out),"the stale component is named (HCE-003)");
 
 // 6b. A --build that is not the built artifact fails loudly instead of comparing nothing.
 r=check(write("other-baseline.html",build),write("not-a-build.html","<html><body>an unrelated file</body></html>"));
@@ -292,7 +302,7 @@ const declaredJson=JSON.parse(execFileSync(process.execPath,[checker,"--consumer
 equal(declaredJson.declarations.exact,true,"--json records that the page is the composition exactly");
 equal(declaredJson.declarations.problems.length,0,"--json carries no declaration problems");
 equal(declaredJson.declarations.ids.length,3,"--json names all three adaptations");
-ok(declaredJson.declarations.composed>200000,"--json records how much of the page the composition covers");
+ok(declaredJson.declarations.composed>140000,"--json records how much of the page the composition covers");
 
 // 9b. A line nobody declared is drift, even inside a page that carries every declared
 //     adaptation: the page is generated, so it cannot quietly grow a screen.

@@ -17,22 +17,15 @@ const App = (() => {
   // The deletion marker this tab loaded with (see generation() below), and whether another
   // tab has since deleted the interview this one still holds in memory.
   let sessionGeneration=0, staleDeleted=false;
+  // A draft whose own savedAt timestamp is older than a day is cleared rather than re-used,
+  // and a partial deletion recovery copy that sits across reloads must be surfaced, not hidden
+  // (HCE-015). Two new boolean flags track those two conditions so each renders its own notice.
+  let expiredNotice=false, lingeringRecovery=false;
   // Where focus goes when the confirmation closes: the control that opened it, so Cancel
   // and Escape put the keyboard back where it was.
   let resetReturnFocus=null;
   const yesNo=[["yes","Yes"],["no","No"],["unknown","Unsure"]];
   const states="AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY PR GU VI AS MP".split(" ").map(s=>[s,s]);
-  const conditions=[
-    ["hypertension","High blood pressure"],["cholesterol","High cholesterol"],["diabetes","Diabetes"],["asthma","Asthma"],
-    ["sleep_apnea","Sleep apnea"],["atrial_fibrillation","Atrial fibrillation / irregular rhythm"],["coronary_disease","Coronary artery disease / heart attack"],
-    ["heart_failure","Heart failure / cardiomyopathy"],["stroke","Stroke"],["tia","TIA"],["cancer","Cancer"],["kidney_disease","Kidney disease"],
-    ["end_stage_kidney","End-stage kidney disease"],["cirrhosis","Liver cirrhosis"],["hepatitis_b","Hepatitis B"],["hepatitis_c","Hepatitis C"],
-    ["copd","COPD / emphysema"],["als","ALS"],["parkinsons","Parkinson's disease"],["multiple_sclerosis","Multiple sclerosis"],
-    ["huntington","Huntington's disease"],["lupus","Lupus"],["alzheimers","Alzheimer's disease"],["dementia","Dementia"],
-    ["hiv","HIV / AIDS"],["transplant","Organ transplant"],["tissue_transplant","Tissue transplant"],
-    ["brain_tumor","Brain tumor"],["liver_disease","Liver disease"],["amputation","Amputation"],["bipolar","Bipolar disorder"],["schizophrenia","Schizophrenia"],
-    ["depression","Depression"],["anxiety","Anxiety"],["suicide_attempt","Suicide attempt"],["other","Another diagnosis"]
-  ];
   function node(tag,cls,text) {const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;}
   // ---- The drafts this app owns --------------------------------------------------------
   // hce_state_v2   the current interview
@@ -45,6 +38,8 @@ const App = (() => {
   // recoverable copy without leaving a permanent hidden copy of medical data.
   const DRAFT_KEYS=[STORAGE_KEY,LEGACY_KEY,QUARANTINE_KEY];
   const GENERATION_KEY="hce_draft_generation", RECOVERY_KEY="hce_delete_recovery";
+  // HCE-015: a draft TTL of one day keeps stale answers from lingering; quarantine is bounded
+  const DRAFT_TTL_MS=24*60*60*1000, QUARANTINE_MAX=3, QUARANTINE_TTL_MS=DRAFT_TTL_MS, STAMP_KEY="draftSavedAt";
   // The marker as a number, or 0 when the browser refuses storage. Read through the same
   // storage every tab shares, and never parsed leniently: a value this app did not write
   // is treated as no marker rather than as an authorization to save.
@@ -86,6 +81,13 @@ const App = (() => {
     let records=[];
     try{const held=JSON.parse(localStorage.getItem(QUARANTINE_KEY));if(Array.isArray(held))records=held.filter(r=>r&&typeof r.raw==="string");}catch{}
     records.push({key,raw,savedAt:new Date().toISOString()});
+    // Bound the kept-aside list (HCE-015): drop records older than a day, then keep the
+    // newest QUARANTINE_MAX, so an interrupted save cannot accumulate unbounded copies of
+    // medical history. A missing/unknown savedAt is kept (unknown age is not a reason to
+    // delete a copy the applicant may still need).
+    const now=Date.now();
+    records=records.filter(r=>!(typeof r.savedAt==="string"&&Number.isFinite(Date.parse(r.savedAt))&&now-Date.parse(r.savedAt)>QUARANTINE_TTL_MS));
+    while(records.length>QUARANTINE_MAX)records.shift();
     try{localStorage.setItem(QUARANTINE_KEY,JSON.stringify(records));return true;}catch{return false;}
   }
 
@@ -109,11 +111,13 @@ const App = (() => {
   // Returns whether the browser accepted the download, so a caller never reports a copy
   // that was not taken.
   function downloadText(text,filename) {
-    const link=node("a","visually-hidden");
-    link.href="data:text/plain;charset=utf-8,"+encodeURIComponent(text);
-    link.download=filename;
-    document.body.appendChild(link);link.click();link.remove();
-    return true;
+    try{
+      const link=node("a","visually-hidden");
+      link.href="data:text/plain;charset=utf-8,"+encodeURIComponent(text);
+      link.download=filename;
+      document.body.appendChild(link);link.click();link.remove();
+      return true;
+    }catch(e){toast("Your browser blocked this download.");return false;}
   }
   function downloadKept() {
     const kept=keptDrafts();if(!kept.length)return;
@@ -173,11 +177,35 @@ const App = (() => {
     unreadableNotice=true;
   }
   function loadDraft() {
-    const current=loadStored(STORAGE_KEY);
-    if(current.unreadable){keepUnreadable(current);const legacy=loadStored(LEGACY_KEY);if(legacy.unreadable)keepUnreadable(legacy);return legacy.state||null;}
-    if(current.state)return current.state;
+    const now=new Date();
+    const loadedCurrent=loadStored(STORAGE_KEY);
+    if(loadedCurrent.unreadable){keepUnreadable(loadedCurrent);const legacy=loadStored(LEGACY_KEY);if(legacy.unreadable)keepUnreadable(legacy);return legacy.state||null;}
+    if(loadedCurrent.state){
+      // HCE-015: a draft's own stamp is written beside it on every save, and a day of
+      // inactivity is its useful life. The medical history a browser holds must not
+      // outlive the session that made it by days, so a draft past its stamp is cleared
+      // here — before it is ever shown — and the clearance is announced. A draft with no
+      // stamp at all is treated as fresh: age that cannot be established is not a reason
+      // to delete the one thing a purge cannot restore.
+      const savedStamp=localStorage.getItem(STAMP_KEY);
+      if(savedStamp&&now-new Date(savedStamp)>DRAFT_TTL_MS){
+        try{localStorage.removeItem(STORAGE_KEY);localStorage.removeItem(STAMP_KEY);}catch{}
+        expiredNotice=true;
+        return null;
+      }
+      expiredNotice=false;
+      return loadedCurrent.state;
+    }
     const legacy=loadStored(LEGACY_KEY);
     if(legacy.unreadable){keepUnreadable(legacy);return null;}
+    if(legacy.state){
+      const legacyStamp=localStorage.getItem(STAMP_KEY);
+      if(legacyStamp&&now-new Date(legacyStamp)>DRAFT_TTL_MS){
+        try{localStorage.removeItem(LEGACY_KEY);localStorage.removeItem(STAMP_KEY);}catch{}
+        expiredNotice=true;
+        return null;
+      }
+    }
     return legacy.state||null;
   }
   function save() {
@@ -198,6 +226,7 @@ const App = (() => {
     if(unpreserved){if(!preserveWarned){preserveWarned=true;toast("A saved draft could not be copied aside, so it was not overwritten. Copy what you need from this browser's storage before saving again.");}return "blocked";}
     try{
       const text=JSON.stringify(state);
+      localStorage.setItem(STAMP_KEY,new Date().toISOString());
       localStorage.setItem(STORAGE_KEY,text);
       // Read back: a storage that silently drops the write must not be reported as saved.
       if(localStorage.getItem(STORAGE_KEY)!==text){toast("This browser did not keep the draft. Nothing was saved.");return "failed";}
@@ -248,15 +277,6 @@ const App = (() => {
     control.addEventListener(options?"change":"input",change);
     wrap.append(lab,control);if(opts.hint)wrap.appendChild(node("p","hint",opts.hint));parent.appendChild(wrap);return control;
   }
-  function yn(parent,label,key,opts={}) {return field(parent,label,key,yesNo,opts);}
-  function confirmed(parent,label,key,opts={}) {return field(parent,label,key,[["yes","Yes, confirmed"],["no","Still incomplete"],["unknown","Unsure"]],opts);}
-  function number(parent,label,key,opts={}) {return field(parent,label,key,null,{type:"number",min:0,step:"any",...opts});}
-  function date(parent,label,key,opts={}) {return field(parent,label,key,null,{type:"date",...opts});}
-  function text(parent,label,key,opts={}) {return field(parent,label,key,null,opts);}
-  function row(parent) {const r=node("div","field-row");parent.appendChild(r);return r;}
-  // A horizontally scrollable table needs to be reachable by keyboard and to
-  // carry a name; both are required before the region is announced.
-  function labelledRegion(label,table) {const region=node("div","table-scroll");region.setAttribute("role","region");region.setAttribute("tabindex","0");region.setAttribute("aria-label",label);region.appendChild(table);return region;}
   function paragraph(parent,text,cls="card-sub") {parent.appendChild(node("p",cls,text));}
   function button(label,fn,cls="btn btn-ghost") {const b=node("button",cls,label);b.type="button";b.addEventListener("click",fn);return b;}
   // A medicine's related-condition link is only meaningful while that diagnosis is listed.
@@ -274,148 +294,6 @@ const App = (() => {
       card.appendChild(button("Remove this entry",()=>{const [removed]=state[key].splice(i,1);if(key==="conditions")unlinkMedications(removed?.id);save();render();}));parent.appendChild(card);
     });
     parent.appendChild(button("Add "+label.toLowerCase(),()=>{state[key].push({});save();render();}));
-  }
-  function screen(parent,label,key,listKey,editor) {
-    yn(parent,label,key,{render:true});
-    if(state[key] === "yes" || state[listKey].length) editor();
-  }
-  // Health-history intake is deliberately not tied to an insurer, plan or underwriting route.
-  function profile(c) {
-    paragraph(c,"Enter the applicant's background. No insurer, policy product or underwriting route is selected or inferred.");
-    date(c,"Date of birth","dob");
-    field(c,"Sex recorded for the application","sex",[["male","Male"],["female","Female"],["unknown","Prefer to review / unsure"]]);
-    field(c,"State of residence","state",states);
-    number(c,"Coverage requested ($), if known","faceAmount",{min:1,step:1000});
-    field(c,"Main purpose of coverage","policyPurpose",[["income","Replace earned income"],["mortgage","Mortgage / debt"],["family","Family support"],["estate","Estate planning"],["business","Business"],["final_expense","Final expenses"],["other","Other"]],{render:true});
-    if(state.policyPurpose === "income")number(c,"Annual earned income ($)","income");
-    number(c,"Existing life insurance ($)","existingCoverage");
-    yn(c,"Will this coverage replace an existing life policy?","replacement");
-    yn(c,"Will the premiums be financed or paid with a loan?","financing");
-    field(c,"Work status","employment",[["employed","Employed"],["spouse","Nonworking spouse"],["student","Full-time student"],["seeking","Seeking work"],["retired","Retired"],["other","Other"]]);
-    text(c,"Occupation (or enter none)","occupation");
-    yn(c,"Does your work involve hazardous duties?","hazardousOccupation");
-    yn(c,"Do you fly as a private pilot or crew member?","aviation");
-    yn(c,"Do you take part in hazardous sports, racing, scuba or climbing, or plan to?","hazardousSports");
-    yn(c,"Are you serving, or under orders to serve, in a hazardous military area or war zone?","militaryDeployment");
-    text(c,"Details of any hazardous duties, sports or aviation","exposureDetails",{type:"textarea"});
-  }
-  function residence(c) {
-    yn(c,"Do you currently live in the United States?","usResident");
-    field(c,"Citizenship or immigration status","citizenship",[["citizen","US citizen"],["permanent","Permanent resident / green card"],["visa","Visa holder"],["itin","ITIN without visa"],["other","Another status"],["unknown","Unsure"]],{render:true});
-    date(c,"When did your current continuous US residence begin?","usSince",{hint:"If you have lived here since birth, use your date of birth."});
-    yn(c,"Do you intend to remain in the United States?","intentStay");yn(c,"Do you plan to live outside the US?","foreignResidence");
-    if(state.citizenship === "visa") {text(c,"Visa type (for example H1B or TN)","visaType");date(c,"Visa expiration date","visaExpiry");yn(c,"Is a pending visa renewal documented?","visaRenewal");yn(c,"Do you have current work authorization?","workAuthorization");}
-    if(["visa","itin","other"].includes(state.citizenship))field(c,"Tax identification documentation","taxIdType",[["ssn","Valid SSN"],["itin","ITIN"],["none","Neither"],["unknown","Unsure"]]);
-    yn(c,"Do you have established US health insurance?","healthInsurance");
-    screen(c,"Have you traveled outside the US in the last two years, or do you plan to in the next two years?","travelHistory","travels",()=>listEditor(c,"travels","Trip",(card,r,f)=>{
-      f("Country","country");f("Purpose (work, vacation, study, etc.)","purpose");f("Departure date","start",null,{type:"date"});f("Return date","end",null,{type:"date"});
-    }));
-    paragraph(c,"The carrier must check current destination risk and duration. This tool does not assign country risk from your nationality.");
-  }
-  function nicotine(c) {
-    field(c,"Have you ever used tobacco, nicotine, vaping (including zero-nicotine), or smoking-cessation products?","nicotineHistory",[["never","Never"],["yes","Yes"],["unknown","Unsure"]],{render:true});
-    if(state.nicotineHistory === "yes"||state.nicotine.length) {
-      listEditor(c,"nicotine","Product used",(card,r,f)=>{
-        f("Product","product",[["cigarette","Cigarettes"],["cigar","Cigars"],["pipe","Pipe / hookah"],["chew","Chew / snuff"],["nicotine","Patches, gum, pouches or other nicotine"],["vape","Vape / e-cigarette with nicotine"],["vape_no_nicotine","Zero-nicotine vape"],["cessation","Other smoking-cessation product"]],{render:true});
-        f("Still using this product?","current",yesNo);f("Last-use date (use today if current)","lastDate",null,{type:"date"});
-        if(r.product === "cigar"){f("Highest cigars per month in the past year","perMonth",null,{type:"number",min:0});f("Total cigars in the past year","perYear",null,{type:"number",min:0});}
-        if(r.product === "cigarette")f("Packs per day","packsPerDay",null,{type:"number",min:0,step:"0.1"});
-      });
-      confirmed(c,"Have you listed every product and its most recent use?","nicotineComplete");
-      field(c,"Most recent urine cotinine test result, if available","cotinineResult",[["negative","Negative"],["positive","Positive"],["unknown","No result / unsure"]]);date(c,"Cotinine specimen date","cotinineDate");
-    }
-    paragraph(c,"Report all nicotine and tobacco products. Any occasional-use exception depends on the eventual insurer and supporting evidence; this tool assumes none.");
-  }
-  function build(c) {
-    const r=row(c);number(r,"Height in inches (5 ft 10 in = 70)","heightIn",{min:36,max:100,step:0.5});number(r,"Current weight (lb)","weightLb",{min:30,max:1000});
-    field(c,"Weight change in the past 12 months","weightChange",[["none","No meaningful change"],["loss","Lost weight"],["gain","Gained weight"],["unknown","Unsure"]],{render:true});
-    if(["loss","gain"].includes(state.weightChange)){number(c,"Weight before the change (lb)","priorWeightLb");date(c,"When did the change occur?","weightChangeDate");field(c,"Reason for the change","weightCause",[["intentional","Intentional diet / exercise / weight-loss medicine"],["illness","Illness"],["pregnancy","Pregnancy"],["surgery","Surgery"],["unknown","Unexplained / unsure"]]);date(c,"Since when has your weight been stable?","stableSince");}
-    paragraph(c,"Weight and recent changes are recorded without applying any insurer-specific build chart.");
-  }
-  function vitals(c) {
-    paragraph(c,"Use documented readings. If you do not have the required evidence, leave it unanswered; the result will identify what is needed.");
-    const r=row(c);number(r,"Blood pressure — top (systolic)","bpSys",{min:60,max:260});number(r,"Blood pressure — bottom (diastolic)","bpDia",{min:30,max:160});
-    date(c,"Date of most recent blood-pressure reading","bpDate");field(c,"What do the entered blood-pressure values represent?","bpBasis",[["current","One current reading"],["average_2yr","Documented two-year average"],["unknown","Unsure"]]);
-    yn(c,"Are you treated for high blood pressure?","bpTreatment");yn(c,"Has your clinician described your blood pressure as well controlled?","bpControl");
-    const l=row(c);number(l,"Total cholesterol (mg/dL)","cholTotal",{min:40,max:700});number(l,"HDL cholesterol (mg/dL)","cholHdl",{min:5,max:200});
-    date(c,"Date of most recent cholesterol test","cholDate");field(c,"What do the entered cholesterol values represent?","cholBasis",[["current","One current test"],["average_12mo","Average of readings over 12 months"],["average_2yr","Documented two-year average"],["unknown","Unsure"]]);yn(c,"Are you treated for high cholesterol?","cholTreatment");
-  }
-  function driving(c) {
-    screen(c,"Have you ever had a DUI, reckless driving, serious driving offense or license suspension, or any moving violation in the past five years?","drivingHistory","driving",()=>listEditor(c,"driving","Driving event",(card,r,f)=>{
-      f("Event type","type",[["minor","Minor moving violation"],["speeding","Speeding"],["serious","Other serious moving violation"],["reckless","Reckless / negligent driving"],["dui","DUI / DWI"],["suspension","License suspension"],["revocation","License revocation"]],{render:true});
-      f("Conviction/event date","date",null,{type:"date"});
-      if(r.type === "speeding"){f("Speed (mph)","speed",null,{type:"number",min:0});f("Mph above the posted limit","mphOver",null,{type:"number",min:0});}
-    }));
-    field(c,"Current driver's license status","licenseStatus",[["valid","Valid"],["never","Never licensed"],["suspended","Suspended"],["revoked","Revoked"],["expired","Expired"],["unknown","Unsure"]]);
-    confirmed(c,"Is the driving history complete, including every DUI and each separate violation?","drivingComplete");
-  }
-  function criminal(c) {
-    paragraph(c,"A charge, arrest and conviction are different events. Report each accurately; no insurer-specific exclusion is assigned here.");
-    screen(c,"Have you ever been arrested, charged or convicted of a felony or misdemeanor, or served probation/parole?","criminalHistory","criminal",()=>listEditor(c,"criminal","Criminal event",(card,r,f)=>{
-      f("Type","type",[["felony","Felony"],["misdemeanor","Misdemeanor"],["arrest","Arrest without a confirmed offense type"]]);f("Offense and circumstances","offense");
-      f("Charge/arrest date","date",null,{type:"date"});f("Outcome","disposition",[["convicted","Convicted"],["pending","Pending"],["dismissed","Dismissed / acquitted"],["other","Other / unsure"]],{render:true});
-      if(r.disposition === "convicted")f("Conviction date","convictionDate",null,{type:"date"});
-      for(const [key,title]of [["jail","Jail / prison"],["probation","Probation"],["parole","Parole"]]){f(title+" part of the sentence?",key,yesNo,{render:true});if(r[key] === "yes")f(title+" completion / release date",key+"End",null,{type:"date"});}
-    }));
-    yn(c,"Are you currently in jail or prison?","incarcerated");yn(c,"Do you have criminal charges pending?","pendingCharges");yn(c,"Are you currently on probation?","probationCurrent");yn(c,"Are you currently on parole?","paroleCurrent");yn(c,"Do you owe criminal fines or restitution?","outstandingRestitution");
-    confirmed(c,"Have you included all events and confirmed the sentence/release dates?","criminalComplete");
-  }
-  function medical(c) {
-    paragraph(c,"Include every past or current diagnosis, even if mild, controlled or resolved. Use Another diagnosis for anything outside this list.");
-    screen(c,"Have you ever been diagnosed, treated or advised to seek treatment for a medical or mental-health condition?","medicalHistory","conditions",()=>listEditor(c,"conditions","Condition",(card,r,f)=>{
-      const previousId=r.id;
-      f("Condition","id",conditions,{render:true,onChange:value=>{r.name=conditions.find(x=>x[0]===value)?.[1]||"";if(previousId!==value)unlinkMedications(previousId);}});
-      if(r.id === "other"||r.legacyDetails)f("Diagnosis name / description","name");
-      if(r.legacyDetails)paragraph(card,"This diagnosis was imported. Reconfirm the details below; old mild/control defaults are not accepted.");
-      f("Date first diagnosed","diagnosisDate",null,{type:"date"});f("Current status","status",[["current","Current"],["resolved","Resolved"],["unknown","Unsure"]],{render:true});
-      if(r.status === "resolved")f("Date treatment ended","treatmentEnd",null,{type:"date"});
-      f("Treatment and follow-up (enter none if none)","treatment",null,{type:"textarea"});f("Any complications?","complications",yesNo);f("Any recurrence?","recurrence",yesNo);f("Hospitalized for this condition?","hospitalized",yesNo,{render:true});
-      if(r.hospitalized === "yes")f("Most recent related hospitalization","hospitalDate",null,{type:"date"});
-      if(r.id === "cancer")f("Cancer type","cancerType",[["basal_cell","Basal cell skin"],["squamous_cell","Squamous cell skin"],["breast","Breast"],["colon","Colon"],["prostate","Prostate"],["leukemia","Leukemia"],["other","Another type"],["unknown","Unsure"]]);
-      if(r.id === "lupus")f("Lupus type","lupusType",[["systemic","Systemic (SLE)"],["discoid","Discoid / skin only"],["other","Another type"],["unknown","Unsure"]]);
-      if(r.id === "diabetes"){f("Measured A1c","a1c",null,{type:"number",min:1,max:25,step:0.1});f("A1c test date","a1cDate",null,{type:"date"});f("Use insulin?","insulin",yesNo);}
-      if(r.id === "atrial_fibrillation"){f("Diagnosed with chronic AF within the last 24 months?","chronic24mo",yesNo);f("Take a daily anticoagulant / blood thinner?","dailyAnticoagulant",yesNo);}
-    }));
-    confirmed(c,"Have you disclosed all diagnoses and treatments?","medicalComplete");
-    screen(c,"Have you been hospitalized (other than routine childbirth)?","hospitalHistory","hospitals",()=>listEditor(c,"hospitals","Hospitalization",(card,r,f)=>{f("Date","date",null,{type:"date"});f("Reason and outcome","reason");f("Was this only for a minor condition?","minor",yesNo);}));
-    screen(c,"Have you had an operation or medical procedure?","surgeryHistory","surgeries",()=>listEditor(c,"surgeries","Procedure",(card,r,f)=>{f("Date","date",null,{type:"date"});f("Reason and recovery","reason");}));
-    yn(c,"Are any tests, results, further evaluation, treatment or surgery pending?","pendingCare",{render:true});if(state.pendingCare === "yes")text(c,"Describe the pending care","pendingDetails",{type:"textarea"});
-    yn(c,"Do you have unexplained symptoms that are still being investigated?","activeSymptoms",{render:true});if(state.activeSymptoms === "yes")text(c,"Describe the symptoms","symptomDetails",{type:"textarea"});
-    for(const [key,title] of [["oxygen","Do you require prescribed oxygen (other than CPAP for sleep apnea)?"],["dialysis","Do you currently receive kidney dialysis?"],["adlAssistance","Do you need help with bathing, dressing, eating, toileting or medicines due to illness?"],["careFacility","Are you currently confined to a hospital, nursing facility or hospice?"],["homeHealth","Do you receive, or have you been advised to receive, home nursing care?"],["terminalIllness","Have you been diagnosed with a terminal illness?"],["disabled","Are you disabled now, or have you been disabled in the last six months?"]])yn(c,title,key,{render:key === "terminalIllness"});
-    if(state.terminalIllness === "yes")number(c,"Clinician-stated life expectancy (months), if known","terminalMonths");
-    yn(c,"Have you ever been treated for, advised to stop, or had problems from alcohol, illegal drugs or prescription misuse?","substanceHistory",{render:true});if(state.substanceHistory === "yes"){date(c,"Most recent substance use / treatment","substanceLastDate");text(c,"Details of substances, treatment and relapses","substanceDetails",{type:"textarea"});}
-    field(c,"Marijuana use","marijuana",[["none","None"],["past","Past"],["current","Current recreational use"],["medical","Medical use"],["unknown","Unsure"]]);
-    yn(c,"Has life insurance ever been rated, postponed or declined?","priorInsuranceAdverse",{render:true});if(state.priorInsuranceAdverse === "yes")date(c,"Date of most recent insurance decision","priorInsuranceDate");
-  }
-  function medications(c) {
-    paragraph(c,"List current and past prescriptions with their reason and fill date. A drug name alone is not a diagnosis or an automatic decline.");
-    screen(c,"Have you ever taken prescribed medicines?","medicationHistory","medications",()=>listEditor(c,"medications","Prescription",(card,r,f)=>{
-      f("Medicine name","name");f("Dose and frequency","dose");f("Reason prescribed","indication");
-      f("Related disclosed condition","conditionId",state.conditions.map(c=>[c.id,c.name]).concat([["other","Other / not listed — needs review"]]));
-      f("Currently taking it?","current",yesNo,{render:true});f("Started","start",null,{type:"date"});f("Most recent fill","lastFill",null,{type:"date"});if(r.current === "no")f("Stopped","end",null,{type:"date"});
-    }));confirmed(c,"Is the prescription list complete, including past use?","medicationsComplete");
-  }
-  function family(c) {
-    paragraph(c,"Include biological parents and siblings with cardiovascular disease, cancer, inherited disease or another serious condition. Diagnosis and cause of death are recorded separately.");
-    screen(c,"Has a biological parent or sibling had one of these conditions?","familyHistory","family",()=>listEditor(c,"family","Relative's condition",(card,r,f)=>{
-      f("Relative (use the same label for the same person)","member",null,{hint:"For example mother, father, sister 1."});f("Relationship","relation",[["parent","Parent"],["sibling","Sibling"]]);
-      f("Disease","disease",[["cardiovascular","Heart / cardiovascular disease"],["cancer","Cancer"],["huntington","Huntington's disease"],["polycystic_kidney","Polycystic kidney disease"],["other","Other serious disease"]],{render:true});
-      if(r.disease === "cancer")f("Relative’s sex","sex",[["male","Male"],["female","Female"],["unknown","Unsure"]]);
-      if(r.disease === "cancer")f("Cancer type","cancerType",[["breast","Breast"],["ovarian","Ovarian"],["prostate","Prostate"],["colon","Colon"],["melanoma","Melanoma"],["other","Another cancer"],["unknown","Unsure"]]);
-      f("Age at diagnosis","diagnosisAge",null,{type:"number",min:0,max:120});f("Did this disease cause the relative's death?","death",yesNo,{render:true});if(r.death === "yes")f("Age at death","deathAge",null,{type:"number",min:0,max:120});
-    }));confirmed(c,"Have you confirmed the family history and relevant ages?","familyComplete");
-  }
-  function review(c) {
-    paragraph(c,"Confirm the information before viewing the general health profile. It does not use carrier, product, underwriting-route or benefit-tier criteria.");
-    const details=node("div");details.id="review-details";details.setAttribute("aria-live","polite");
-    function refreshDetails() {
-      const out=Engine.profile(state);
-      details.replaceChildren();
-      if(out.missing.length){const ul=node("ul");out.missing.forEach(t=>ul.appendChild(node("li",null,t)));details.append(node("h3",null,"Details still needed"),ul);}
-    }
-    confirmed(c,"Are your answers complete and accurate, including every condition, prescription and relevant event?","historyConfirmed",{onChange:refreshDetails});
-    c.appendChild(details);refreshDetails();
-    paragraph(c,"Only an insurer can determine an actual insurance health class, eligibility or benefit design.");
   }
   // The current, unified 11-section interview is declarative so each prompt
   // and its answer key appear in exactly one section. Older screen functions
@@ -531,6 +409,8 @@ const App = (() => {
     if(resetConfirm){resetPanel(target);return;}
 
     if(unreadableNotice){paragraph(target,"A saved draft on this device could not be read. It has been kept in this browser's storage, and this interview has started fresh.","migration-notice");keptDraftPanel(target);}
+    if(expiredNotice){paragraph(target,"The previous interview in this browser is more than 24 hours old and has been cleared from storage. This report shows only answers you entered today.","migration-notice");expiredNotice=false;}
+    if(lingeringRecovery){paragraph(target,"A partial deletion recovery copy remains. It cannot overwrite your current answers, but it can be deleted from this browser or restored when you choose.","migration-notice");}
     if(migrationNotice)paragraph(target,"Your previous draft was imported. Reconfirm the histories; former carrier and product choices are ignored, and earlier unchecked boxes and defaults are not treated as answers.","migration-notice");
     const card=node("section","card"),cardHeading=node("h2",null,steps[step][0]);card.appendChild(cardHeading);steps[step][1](card);target.appendChild(card);
     if(focusStepHeading){focusStepHeading=false;cardHeading.setAttribute("tabindex","-1");cardHeading.focus();}
@@ -755,7 +635,7 @@ const App = (() => {
     (staleDeleted?box.querySelector(".btn-primary"):cancel)?.focus({preventScroll:true});
   }
   function finishDeletion() {
-    state=InterviewState.empty();step=0;results=false;migrationNotice=false;unreadableNotice=false;staleAnswers=false;unpreserved=null;staleDeleted=false;resetConfirm=false;
+    state=InterviewState.empty();step=0;results=false;migrationNotice=false;unreadableNotice=false;staleAnswers=false;unpreserved=null;staleDeleted=false;resetConfirm=false;expiredNotice=false;lingeringRecovery=false;
     sessionGeneration=generation();
     drawDraftNotice();render();
     toast("Saved answers deleted from this browser.");
@@ -794,12 +674,17 @@ const App = (() => {
   }
   function printAck() {
     const popup=window.open("","_blank");if(!popup){toast("Allow the print window to open in this browser.");return;}
-    popup.document.title="HealthClassEstimator acknowledgment";let accepted="Not recorded";try{accepted=sessionStorage.getItem("hce_ack_time_v2")||accepted;}catch{}
-    popup.document.body.appendChild(node("h1",null,"Acknowledgment record"));popup.document.body.appendChild(node("p",null,"App version "+window.HCE_VERSION+" · Accepted: "+accepted));
+    popup.document.title="HealthClassEstimator acknowledgment";let accepted="Not recorded";try{const raw=sessionStorage.getItem("hce_ack_time_v2");if(raw)accepted=raw;}catch{}
+    popup.document.body.appendChild(node("h1",null,"Acknowledgment record"));popup.document.body.appendChild(node("p",null,"App version "+window.HCE_VERSION+" · Local acceptance (device date/time): "+accepted));
     const card=$(".ack-card").cloneNode(true);card.querySelectorAll("button,input,.ack-actions,.ack-contact-row,.ack-hint").forEach(n=>n.remove());popup.document.body.appendChild(card);popup.focus();popup.print();
   }
   function init() {
     sessionGeneration=generation();
+    // HCE-015: a partial-deletion recovery copy that survived a reload is not harmless; the applicant must choose to purge it.
+    try{
+      const held=sessionStorage.getItem(RECOVERY_KEY);
+      if(held){const heldObj=JSON.parse(held);if(heldObj&&Array.isArray(heldObj.records)&&heldObj.stagedAt&&new Date()-new Date(heldObj.stagedAt)<DRAFT_TTL_MS){lingeringRecovery=true;}}
+    }catch{}
     const remembered=loadDraft();
     if(remembered){state=remembered;migrationNotice=!!state.migrated;}
     // `storage` fires only in the other documents, so it is the only news a page gets of a

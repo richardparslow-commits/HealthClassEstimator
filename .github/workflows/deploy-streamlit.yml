@@ -69,6 +69,9 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: read
+
 concurrency:
   # A verify-only run must not cancel a deploy that is mid-push, and a deploy must
   # not cancel a read-back: they write different things, so they get different
@@ -306,21 +309,27 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           # The credential is chosen here rather than left to whatever the staging
-          # checkout happened to configure, because staging is a public read: with a
-          # deploy key the remote becomes SSH and the key a file git is told to use,
-          # and with a token the push carries it in a header. Never in the remote URL:
-          # a failed push prints its arguments, and that is how a credential reaches a
-          # log.
-          auth=()
+          # checkout happened to configure, because staging is a public read. With a
+          # deploy key the remote becomes SSH and the key a file git is told to use;
+          # with a token the push authenticates through git config passed as
+          # environment variables (GIT_CONFIG_COUNT/KEY/VALUE), never on the command
+          # line, so the credential cannot appear in `ps` or in a git error message.
+          # Never in the remote URL either: a failed push prints its arguments.
+          unset_key=''
+          cleanup() { if [ -n "$unset_key" ]; then rm -f "$unset_key"; fi; }
+          trap cleanup EXIT
           if [ -n "$STREAMLIT_DEPLOY_KEY" ]; then
             key="${RUNNER_TEMP:-/tmp}/streamlit_deploy_key"
             printf '%s\n' "$STREAMLIT_DEPLOY_KEY" > "$key"
             chmod 600 "$key"
+            unset_key="$key"
             git remote set-url origin "git@github.com:${DEPLOYED_REPO}.git"
-            export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+            export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o BatchMode=yes"
             echo "Pushing with the deploy key for ${DEPLOYED_REPO}."
           elif [ -n "$STREAMLIT_PUSH_TOKEN" ]; then
-            auth=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$STREAMLIT_PUSH_TOKEN" | base64 -w0)")
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+            export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$STREAMLIT_PUSH_TOKEN" | base64 -w0)"
             echo "Pushing with STREAMLIT_PUSH_TOKEN."
           fi
           git add -A
@@ -340,13 +349,11 @@ jobs:
             echo "No changes to deploy - streamlit repo already current."
           else
             git commit -m "Sync from HealthClassEstimator ${SOURCE_SHA:0:7}"
-            # `${auth[@]+"${auth[@]}"}`: an empty array under `set -u` is an unbound variable
-            # on bash 3.2 (macOS, where this repository is developed) and fine on bash 5
-            # (the runner), and a step must not behave differently on the shell that
-            # happens to run it — which is what the deploy key path would have hit, since
-            # it pushes with no arguments at all. The array comes before the subcommand
-            # because that is where `git -c` goes; the key path expands to a bare `git push`.
-            git ${auth[@]+"${auth[@]}"} push
+            # The push carries no credential on the command line: the deploy key is
+            # selected through GIT_SSH_COMMAND and the token through the GIT_CONFIG_*
+            # environment variables above, so a failed push cannot print either, and
+            # there is no empty-array expansion under `set -u` on either bash 3.2 or 5.
+            git push
           fi
 
       # The push is the deploy, but a push is not evidence of what it left behind:

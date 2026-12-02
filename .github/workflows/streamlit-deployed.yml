@@ -39,6 +39,9 @@ on:
     - cron: "23 0,6,12,18 * * *"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: deployed-app
   cancel-in-progress: false
@@ -61,11 +64,11 @@ jobs:
         with:
           node-version: 20
 
-      # Not saved into package.json: this repository ships no runtime or build
-      # dependencies, and a browser used by one check must not become one.
+      # The browser is a pinned devDependency installed deterministically from the
+      # committed lockfile; the browser binaries themselves are downloaded once here.
       - name: Install Playwright and Chromium
         run: |
-          npm install --no-save playwright
+          npm ci
           npx playwright install --with-deps chromium
 
       - name: Load the deployed app the way a visitor does, and accept its gate

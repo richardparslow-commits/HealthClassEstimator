@@ -40,8 +40,9 @@
 
 /* --- tokens --------------------------------------------------------------- */
 
-const COMPARISONS = ["==", "!="];
-const PUNCTUATION = ["(", ")", ","];
+const COMPARISONS = ["==", "!=", "<=", ">="];
+const RELATIONAL = ["<", ">"];
+const PUNCTUATION = ["(", ")", ",", "[", "]"];
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_.]*/;
 
 function tokenize(text) {
@@ -58,6 +59,11 @@ function tokenize(text) {
     if (COMPARISONS.includes(two)) {
       tokens.push({ type: "compare", value: two });
       i += 2;
+      continue;
+    }
+    if (RELATIONAL.includes(text[i])) {
+      tokens.push({ type: "compare", value: text[i] });
+      i += 1;
       continue;
     }
     if (two === "&&" || two === "||") {
@@ -171,7 +177,7 @@ function parse(text) {
         // Rejected at parse time, not only when evaluated: the sweep over every workflow
         // parses conditions without knowing the run, and a function GitHub does not have
         // is invalid however the run turns out.
-        if (!STATUS[token.value]) {
+        if (!STATUS[token.value] && !FUNCTIONS[token.value]) {
           throw new Error("unknown function `" + token.value + "()` in condition `" + source + "`");
         }
         at += 1;
@@ -186,7 +192,20 @@ function parse(text) {
         take(")");
         return { kind: "call", name: token.value, args };
       }
-      return { kind: "context", path: token.value };
+      // Index access: `steps['check']`, `github['ref']`, chained, so a bracketed
+      // lookup reads the same as a dotted one.
+      const parts = token.value.split(".");
+      while (peek() && peek().type === "[") {
+        at += 1;
+        const index = peek();
+        if (!index || (index.type !== "string" && index.type !== "number")) {
+          throw new Error("an index in `" + source + "` must be a string or a number");
+        }
+        at += 1;
+        take("]");
+        parts.push(String(index.value));
+      }
+      return { kind: "context", parts };
     }
     throw new Error("unexpected " + token.type + " in condition `" + source + "`");
   }
@@ -238,8 +257,17 @@ const STATUS = {
   cancelled: (state) => state.cancelled === true,
 };
 
-function lookup(path, context) {
-  const parts = String(path).split(".");
+// Value functions: they take evaluated arguments and return a value. `toJSON` is what
+// the parity alert's `env:` block uses (`RESULTS: ${{ toJSON(needs) }}`), so a harness
+// that renders env expressions must be able to decide it.
+const FUNCTIONS = {
+  toJSON: (value) => stringify(value),
+  contains: (haystack, needle) => String(haystack ?? "").includes(String(needle ?? "")),
+  startsWith: (haystack, needle) => String(haystack ?? "").startsWith(String(needle ?? "")),
+  endsWith: (haystack, needle) => String(haystack ?? "").endsWith(String(needle ?? "")),
+};
+
+function lookup(parts, context) {
   let value = context;
   for (const part of parts) {
     if (value === null || value === undefined || typeof value !== "object") return null;
@@ -270,25 +298,57 @@ function truthy(value) {
   return true;
 }
 
+// GitHub's relational operators compare numbers numerically and strings
+// case-insensitively (its documented string semantics); a mixed pair is compared as
+// strings.
+function compareRelational(left, right, operator) {
+  let a = left;
+  let b = right;
+  if (typeof a !== "number" || typeof b !== "number") {
+    a = String(a ?? "").toLowerCase();
+    b = String(b ?? "").toLowerCase();
+  }
+  switch (operator) {
+    case "<":
+      return a < b;
+    case ">":
+      return a > b;
+    case "<=":
+      return a <= b;
+    case ">=":
+      return a >= b;
+    default:
+      return false;
+  }
+}
+
 function evaluateTree(node, context, state) {
   switch (node.kind) {
     case "literal":
       return node.value;
     case "context":
-      return lookup(node.path, context);
+      return lookup(node.parts, context);
     case "call": {
-      const fn = STATUS[node.name];
-      if (!fn) throw new Error("unknown function `" + node.name + "()` in a workflow condition");
-      if (node.args.length) {
-        throw new Error("`" + node.name + "()` takes no arguments in a workflow condition");
+      const status = STATUS[node.name];
+      const valueFn = FUNCTIONS[node.name];
+      if (!status && !valueFn) throw new Error("unknown function `" + node.name + "()` in a workflow condition");
+      if (status) {
+        if (node.args.length) {
+          throw new Error("`" + node.name + "()` takes no arguments in a workflow condition");
+        }
+        return status(state);
       }
-      return fn(state);
+      const args = node.args.map((arg) => evaluateTree(arg, context, state));
+      return valueFn(...args);
     }
     case "not":
       return !truthy(evaluateTree(node.operand, context, state));
     case "compare": {
       const left = evaluateTree(node.left, context, state);
       const right = evaluateTree(node.right, context, state);
+      if (node.operator === "<" || node.operator === ">" || node.operator === "<=" || node.operator === ">=") {
+        return compareRelational(left, right, node.operator);
+      }
       const same = equalish(left, right);
       return node.operator === "==" ? same : !same;
     }

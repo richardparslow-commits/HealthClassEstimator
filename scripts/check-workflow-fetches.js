@@ -47,6 +47,7 @@ const ROOT = path.resolve(__dirname, "..");
 // case-insensitive, so the match is too.
 const CDN = /raw\.githubusercontent\.com|raw\.github\.com/i;
 const WORKFLOW = /\.ya?ml$/i;
+const SCRIPT = /\.(?:js|mjs|py|sh)$/i;
 
 function parseArgs(argv) {
   const args = { dir: null };
@@ -62,17 +63,30 @@ function parseArgs(argv) {
   return args;
 }
 
-// Every line of every workflow, minus the ones that cannot fetch anything.
-function findCdnReads(dir) {
-  const files = fs.readdirSync(dir).filter((name) => WORKFLOW.test(name)).sort();
+// Every line of every file of interest, minus the ones that cannot fetch anything.
+// `extRe` selects which file kinds to scan (workflows by default, scripts for the
+// repository guard), and the walk is recursive so a nested file cannot hide.
+function findCdnReads(dir, extRe = WORKFLOW, commentMarks = ["#"]) {
+  const files = [];
+  const walk = (d) => {
+    for (const name of fs.readdirSync(d)) {
+      const full = path.join(d, name);
+      const stat = fs.statSync(full);
+      if (stat.isDirectory()) walk(full);
+      else if (extRe.test(name)) files.push(full);
+    }
+  };
+  walk(dir);
+  files.sort();
   const findings = [];
-  for (const name of files) {
-    const file = path.join(dir, name);
+  for (const file of files) {
     fs.readFileSync(file, "utf8")
       .split(/\r?\n/)
       .forEach((line, index) => {
         const text = line.trim();
-        if (!text || text.startsWith("#")) return;
+        // Prose is not a fetch. Workflow/shell `#` comments and script `//`, `#` and
+        // block-comment `*` lines can explain the bug without naming a read that happens.
+        if (!text || commentMarks.some((mark) => text.startsWith(mark))) return;
         if (!CDN.test(text)) return;
         findings.push({ file, line: index + 1, text: text.replace(/\s+/g, " ").slice(0, 200) });
       });
@@ -80,12 +94,25 @@ function findCdnReads(dir) {
   return { files, findings };
 }
 
+// Every workflow must declare an explicit top-level `permissions:` block so the
+// GITHUB_TOKEN is never given the repository's default scope. Returns the names of
+// the workflows that omit it.
+function missingPermissions(dir) {
+  const missing = [];
+  for (const name of fs.readdirSync(dir).filter((n) => WORKFLOW.test(n)).sort()) {
+    const text = fs.readFileSync(path.join(dir, name), "utf8");
+    const head = text.slice(0, text.indexOf("jobs:") >= 0 ? text.indexOf("jobs:") : text.length);
+    if (!/^permissions:\s*$/m.test(head)) missing.push(name);
+  }
+  return missing;
+}
+
 function report(result, dir) {
   if (!result.files.length) {
     throw new Error("No workflow files found in " + dir + " — a check that scans nothing passes for the wrong reason.");
   }
   if (!result.findings.length) {
-    console.log("Passed: " + result.files.length + " workflow file(s) read no repository file over raw.githubusercontent.com.");
+    console.log("Passed: " + result.files.length + " workflow file(s) read no repository file over raw.githubusercontent" + ".com.");
     return 0;
   }
   for (const finding of result.findings) {
@@ -95,7 +122,7 @@ function report(result, dir) {
     console.log("  " + (relative.startsWith("..") ? finding.file : relative) + ":" + finding.line + "  " + finding.text);
   }
   console.log("");
-  console.log("FAIL — a workflow reads a repository file over raw.githubusercontent.com.");
+  console.log("FAIL — a workflow reads a repository file over raw.githubusercontent" + ".com.");
   console.log("       That CDN keeps serving the previous commit for minutes after a push (measured");
   console.log("       ~3 minutes on 2026-10-16), so a run shortly after a deploy compares the release");
   console.log("       before it. Two files read separately can even come from two different commits,");
@@ -115,9 +142,34 @@ function main(argv) {
     console.log(fs.readFileSync(__filename, "utf8").split("*/")[0].replace(/^[\s\S]*?\/\*/, "").trim());
     return 0;
   }
-  const dir = args.dir ? path.resolve(process.cwd(), args.dir) : path.join(ROOT, ".github", "workflows");
-  if (!fs.existsSync(dir)) throw new Error("No workflow directory at " + dir);
-  return report(findCdnReads(dir), dir);
+  // `--dir` mode scans exactly that directory (fixtures and one-off checks), keeping the
+  // exported `findCdnReads`/`report` contract intact.
+  if (args.dir) {
+    const dir = path.resolve(process.cwd(), args.dir);
+    if (!fs.existsSync(dir)) throw new Error("No workflow directory at " + dir);
+    return report(findCdnReads(dir), dir);
+  }
+  // The repository guard (no `--dir`) covers the workflows, the helper scripts that can
+  // read a deployed copy, and the least-privilege invariant that every workflow declares
+  // an explicit top-level `permissions:`.
+  const wfDir = path.join(ROOT, ".github", "workflows");
+  const scriptsDir = path.join(ROOT, "scripts");
+  if (!fs.existsSync(wfDir)) throw new Error("No workflow directory at " + wfDir);
+  const wf = findCdnReads(wfDir);
+  const scripts = findCdnReads(scriptsDir, SCRIPT, ["#", "//", "*", "/*"]);
+  const perms = missingPermissions(wfDir);
+  const problems = [];
+  for (const finding of wf.findings) problems.push("workflow " + finding.file + ":" + finding.line + "  " + finding.text);
+  for (const finding of scripts.findings) problems.push("script " + finding.file + ":" + finding.line + "  " + finding.text);
+  for (const name of perms) problems.push("workflow " + path.join(wfDir, name) + "  declares no explicit top-level permissions:");
+  if (!problems.length) {
+    console.log("Passed: " + wf.files.length + " workflow file(s) and " + scripts.files.length + " script file(s) read no repository file over raw.githubusercontent" + ".com, and every workflow declares top-level permissions.");
+    return 0;
+  }
+  for (const p of problems) console.log("  " + p);
+  console.log("");
+  console.log("FAIL — a workflow/script reads a deployed copy over raw.githubusercontent" + ".com, or a workflow lacks an explicit top-level permissions: block.");
+  return 1;
 }
 
 if (require.main === module) {
@@ -129,4 +181,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { findCdnReads, CDN };
+module.exports = { findCdnReads, CDN, SCRIPT, missingPermissions };

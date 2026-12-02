@@ -1,6 +1,6 @@
 "use strict";
 const assert=require("node:assert/strict");
-const fs=require("node:fs"),path=require("node:path"),vm=require("node:vm"),http=require("node:http");
+const fs=require("node:fs"),path=require("node:path"),vm=require("node:vm");
 const root=path.resolve(__dirname,".."),src=fs.readFileSync(path.join(root,"js/intake-questions.js"),"utf8");
 const context=vm.createContext({});
 vm.runInContext(src+"\nglobalThis.bank=IntakeQuestions;",context);
@@ -27,7 +27,12 @@ for(const section of bank.sections){
  }
 }
 assert.ok(ids.has("mentalRiskNow")&&ids.has("medicalHistory")&&ids.has("criminalHistory")&&ids.has("bankruptcyHistory"));
-console.log("Passed static deduplicated 11-section question schema, IDs and identifier exclusions.");
+// The documented prompt/follow-up counts (docs/QUESTIONNAIRE_V90.md) are asserted
+// here rather than printed, so a deduplication that changes them fails instead of
+// drifting silently (HCE-018).
+assert.equal(ids.size,157,"Unique top-level prompts match the questionnaire");
+assert.equal(repeatQuestions,126,"Repeat-record follow-up fields match the questionnaire");
+console.log("Passed static deduplicated 11-section question schema, IDs and identifier exclusions ("+ids.size+" prompts, "+repeatQuestions+" follow-ups).");
 
 // Migrating a saved earlier interview must preserve answers, split old mental
 // diagnoses into their new section, and discard all unknown private IDs.

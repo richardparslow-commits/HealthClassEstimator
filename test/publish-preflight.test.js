@@ -94,7 +94,7 @@ ok(/remote="git@github\.com:\$\{DEPLOYED_REPO\}\.git"/.test(probeScript), "the k
 // failed push prints its arguments, which is how a credential reaches a log.
 ok(!/github\.com\/[^"\s]*\$\{?(STREAMLIT|key)/.test(probeScript), "and no credential is interpolated into that URL");
 ok(/IdentitiesOnly=yes/.test(probeScript) && /BatchMode=yes/.test(probeScript), "with the key file named and no agent or prompt able to answer for it");
-ok(probeScript.includes("${auth[@]+\"${auth[@]}\"}"), "and an empty-safe array expansion, because the key path passes no `-c` at all");
+ok(probeScript.includes("GIT_CONFIG_COUNT=1") && probeScript.includes("GIT_CONFIG_KEY_0") && probeScript.includes("trap cleanup EXIT"), "the token travels as git config in the environment, and the temporary key file is removed on exit");
 
 /* --- the reader that finds these steps ----------------------------------- */
 
@@ -208,7 +208,7 @@ const base = (fx, extra = {}) => ({
   const verify = runStep(probe, { cwd: fx.dir, env: base(fx, { VERIFY_PUBLISHED: "true", STREAMLIT_DEPLOY_KEY: KEY }) });
   equal(verify.status, 0, "a verify-only dispatch passes the probe, which is the promise the input makes");
   ok(/pushes nothing, so there is no credential to prove/.test(verify.stdout), "and says the dispatch is why");
-  ok(!fs.existsSync(path.join(fx.dir, "streamlit_preflight_key")), "the key was not even written to disk for a run that pushes nothing");
+  ok(!fs.existsSync(path.join(fx.dir, "streamlit_deploy_key")), "the key was not even written to disk for a run that pushes nothing");
   fs.rmSync(fx.dir, { recursive: true, force: true });
 }
 
@@ -227,8 +227,8 @@ const base = (fx, extra = {}) => ({
   equal(mustGit(["rev-parse", "main"], fx.bare), before, "the deployed branch did not move");
   equal(mustGit(["for-each-ref", "--format=%(refname)"], fx.bare), refsBefore, "and no ref was created: the probe cannot publish even when the credential works");
   ok(!passed.stdout.includes("do-not-log-this-value") && !passed.stderr.includes("do-not-log-this-value"), "the key itself never reaches the log");
-  ok(fs.existsSync(path.join(fx.dir, "streamlit_preflight_key")), "the key was given to git as a file, which is how the push will use it");
-  equal(fs.statSync(path.join(fx.dir, "streamlit_preflight_key")).mode & 0o777, 0o600, "with permissions a credential is allowed to have");
+  ok(!fs.existsSync(path.join(fx.dir, "streamlit_deploy_key")), "the temporary key file is removed on exit, so it does not linger on the runner");
+  ok(/chmod 600/.test(fs.readFileSync(path.join(root, "scripts", "verify-push-credential.sh"), "utf8")), "and the key is written with credential-only permissions");
   fs.rmSync(fx.dir, { recursive: true, force: true });
 }
 
@@ -265,7 +265,7 @@ const refusals = [
   },
   {
     name: "a secret whose value is not a key",
-    stderr: "Load key \"/tmp/streamlit_preflight_key\": invalid format\nPermission denied (publickey).",
+    stderr: "Load key \"/tmp/streamlit_deploy_key\": invalid format\nPermission denied (publickey).",
     expect: /not a usable private key/,
   },
   {
@@ -307,7 +307,7 @@ for (const refusal of refusals) {
   ok(/Proving STREAMLIT_PUSH_TOKEN can push to/.test(passed.stdout), "naming the token as the credential it proved");
   const argv = fs.readFileSync(path.join(fx.dir, "git-argv.txt"), "utf8");
   ok(/^https:\/\/github\.com\/richardparslow-commits\/health_app\.py\.git$/m.test(argv), "over HTTPS to the deployed repository");
-  ok(/^http\.https:\/\/github\.com\/\.extraheader=AUTHORIZATION: basic /m.test(argv), "carrying the token in a header");
+  ok(!/extraheader/.test(argv), "the token is carried as git config in the environment, never on the git command line");
   ok(!/github\.com\/.*x-access-token:/.test(argv), "never in the URL");
   ok(!passed.stdout.includes(TOKEN), "and the token is not printed by a successful run");
   fs.rmSync(fx.dir, { recursive: true, force: true });
@@ -315,6 +315,6 @@ for (const refusal of refusals) {
 
 /* --- and the push it protects still pushes ------------------------------- */
 
-ok(/git \$\{auth\[@\]\+"\$\{auth\[@\]\}"\} push/.test(push.script), "the push step still publishes with the same credential the probe proved");
+ok(/git push/.test(push.script) && !push.script.includes("-c "), "the push publishes with the same credential the probe proved, passing no arguments that could echo it");
 
 console.log("Passed " + checks + " publish-preflight assertions.");

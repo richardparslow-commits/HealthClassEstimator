@@ -48,11 +48,15 @@ const EXCEPTIONS = {};
 // The `on:` block, as raw lines. Workflows are read textually like the fetch guard
 // reads them: the questions here are "is there a push trigger" and "which branches
 // does it cover", both of which are answered by the shape of a few lines, and a
-// parser would have to be taught every input form this repository uses.
+// parser would have to be taught every input form this repository uses. Inline
+// forms (`on: push`, `on: [push, pull_request]`, `on: { push: { … } }`) are marked
+// `{ inline: … }` and unfolded by pushScopeText.
 function onBlock(text) {
   const lines = text.split(/\r?\n/);
-  const start = lines.findIndex((line) => /^on:\s*$/.test(line));
+  const start = lines.findIndex((line) => /^on\s*:\s*/.test(line));
   if (start < 0) return null;
+  const inline = lines[start].replace(/^on\s*:\s*/, "").trim();
+  if (inline) return [{ inline }];
   const block = [];
   for (let i = start + 1; i < lines.length; i++) {
     const line = lines[i];
@@ -63,7 +67,7 @@ function onBlock(text) {
 }
 
 function branchList(lines, key) {
-  const at = lines.findIndex((line) => new RegExp("^\\s+" + key + ":").test(line));
+  const at = lines.findIndex((line) => new RegExp("^\\s*" + key + ":").test(line));
   if (at < 0) return null;
   const inline = lines[at].match(/\[(.*)\]/);
   if (inline) return inline[1].split(",").map((part) => part.trim().replace(/^['"]|['"]$/g, "")).filter(Boolean);
@@ -77,8 +81,20 @@ function branchList(lines, key) {
 }
 
 // Just the `push:` entry of that block, as text: its own lines, or its inline mapping
-// flattened so `push: { branches: [main] }` and the block form read the same.
+// flattened so `push: { branches: [main] }` and the block form read the same. Inline
+// `on:` forms are unfolded here: `on: [push, pull_request]` becomes "push", and
+// `on: { push: { … } }` is flattened the same way the block form is.
 function pushScopeText(block) {
+  if (block.length === 1 && block[0].inline) {
+    const inline = block[0].inline;
+    if (inline.startsWith("[")) {
+      const items = inline.replace(/^\[/, "").replace(/\]$/, "").split(",").map((s) => s.trim());
+      return items.includes("push") ? "push" : null;
+    }
+    if (inline.startsWith("{")) return inline.replace(/[{}]/g, "\n");
+    if (/^push\b/.test(inline) && !/,/.test(inline)) return "push";
+    return null;
+  }
   const at = block.findIndex((line) => /^\s{2}push\s*:/.test(line));
   if (at < 0) return null;
   const inline = block[at].replace(/^\s{2}push\s*:\s*/, "").trim();
@@ -111,11 +127,20 @@ function runsOnPushToMain(text) {
 }
 
 function readWorkflows(dir) {
-  const files = fs.readdirSync(dir).filter((name) => WORKFLOW.test(name)).sort();
-  return files.map((name) => {
-    const file = path.join(dir, name);
+  const files = [];
+  const walk = (d) => {
+    for (const name of fs.readdirSync(d)) {
+      const full = path.join(d, name);
+      const stat = fs.statSync(full);
+      if (stat.isDirectory()) walk(full);
+      else if (WORKFLOW.test(name)) files.push(full);
+    }
+  };
+  walk(dir);
+  files.sort();
+  return files.map((file) => {
     const text = fs.readFileSync(file, "utf8");
-    return { file, name, text, runsOnMain: runsOnPushToMain(text) };
+    return { file, name: path.basename(file), text, runsOnMain: runsOnPushToMain(text) };
   });
 }
 

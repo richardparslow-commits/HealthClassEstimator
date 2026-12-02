@@ -49,9 +49,10 @@ assert.equal(clean.run.status, 0, "the unmodified tree must build: " + clean.run
 const html = fs.readFileSync(clean.out, "utf8");
 assert.ok(!html.includes('src="js/') && !html.includes('href="css/'), "the build must inline its assets");
 assert.ok(
-  ["const PRODUCT_RULES =", "const IntakeQuestions =", "const InterviewState =", "const Engine =", "const App ="].every((marker) => html.includes(marker)),
-  "the five inlined scripts are present"
+  ["const IntakeQuestions =", "const InterviewState =", "const Engine =", "const App ="].every((marker) => html.includes(marker)),
+  "the four inlined shipped scripts are present (HCE-003)"
 );
+assert.ok(!html.includes("const PRODUCT_RULES"), "js/rules.js carrier tables must not ship to applicants (HCE-003)");
 assert.ok(!html.includes('createElement("script")'), "the loader must be gone from the output");
 
 // 2. A script tag the inliner does not handle fails the build.

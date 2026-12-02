@@ -1,13 +1,19 @@
 #!/usr/bin/env node
 /* Build the self-contained single-file HTML used by the Streamlit deployment.
 
-   Inlines css/styles.css into a <style> tag and js/{rules,state,engine,app}.js into
-   inline <script> tags (rules -> state -> engine -> app document order), replacing the
-   dynamic cache-busted script loader, because a relative href/script src cannot
-   resolve inside a Streamlit component iframe. The deployment receives this output
+   Inlines css/styles.css into a <style> tag and js/{intake-questions,state,engine,app}.js
+   into inline <script> tags (intake-questions -> state -> engine -> app document order),
+   replacing the dynamic cache-busted script loader, because a relative href/script src
+   cannot resolve inside a Streamlit component iframe. The deployment receives this output
    plus a manifest of it (scripts/write-artifact-manifest.js) and verifies the pair
    before serving it; there is no second implementation of this build anywhere,
    because the two drifted while there was one.
+
+   js/rules.js and js/underwriting-engine.js are not in the inlined list and must never be
+   (HCE-003): they hold the carrier tables, guide document IDs and PDF hashes, and the
+   carrier screens Engine.run / Engine.compare, which no applicant-facing screen calls.
+   They are loaded by the test suite only. The guard at the end of this script fails the
+   build if carrier content reaches the output by any route.
 
    Usage:  node scripts/build-embedded.js [output-path]
    Default output: dist/app.html
@@ -24,7 +30,7 @@ const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
 
 let index = read("index.html");
 const css = read("css/styles.css");
-const sources = ["js/rules.js", "js/intake-questions.js", "js/state.js", "js/engine.js", "js/app.js"].map(read);
+const sources = ["js/intake-questions.js", "js/state.js", "js/engine.js", "js/app.js"].map(read);
 
 // Capture the release version before the loader that defines it is stripped,
 // so the embedded build still exposes window.HCE_VERSION (the acknowledgment
@@ -63,6 +69,24 @@ if (
   index.includes('createElement("script")')
 ) {
   console.error("ERROR: build output still references external assets or the loader — aborting.");
+  process.exit(1);
+}
+
+/* HCE-003: the carrier tables and the carrier screens are internal, and the repository's
+   own policy is that the public estimator holds no insurer-specific scoring table. The
+   check runs on the output bytes rather than on the source list above, so re-adding a file
+   to that list fails here instead of shipping carrier criteria to every visitor. The
+   document-hash and guide-URL material lives only in js/rules.js, which these markers name:
+   PRODUCT_RULES / RULE_SOURCES / BUILD_CHARTS / VITAL_RULES are its tables, and
+   UnderwritingEngine is the file that reads them. */
+const CARRIER_MARKERS = ["PRODUCT_RULES", "RULE_SOURCES", "BUILD_CHARTS", "VITAL_RULES", "UnderwritingEngine"];
+const carrierFound = CARRIER_MARKERS.filter((marker) => index.includes(marker));
+if (carrierFound.length) {
+  console.error("ERROR: build output carries internal carrier material (" + carrierFound.join(", ") + ") — js/rules.js and js/underwriting-engine.js must not be inlined. Aborting.");
+  process.exit(1);
+}
+if (/js\/(rules|underwriting-engine)\.js/.test(index)) {
+  console.error("ERROR: build output still names js/rules.js or js/underwriting-engine.js — aborting.");
   process.exit(1);
 }
 
