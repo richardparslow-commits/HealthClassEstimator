@@ -126,6 +126,10 @@ jobs:
           repository: richardparslow-commits/health_app.py
           token: ${{ env.STREAMLIT_PUSH_TOKEN }}
           path: streamlit-app
+          # The push step authenticates itself (extraheader from the environment), so the
+          # token must not be left in streamlit-app/.git/config where the application
+          # code executed by later steps could read it.
+          persist-credentials: false
 
       # A green run must never imply a deploy that did not happen. Before this
       # gate existed the workflow warned and exited 0 without pushing, so a
@@ -263,6 +267,10 @@ jobs:
       # Verify the pair the way the deployed app does, before it can be pushed:
       # it must load and be served byte for byte, and a tampered copy must be refused.
       - name: Verify the pair the way the deployed app does
+        # Imports separately sourced application code: it gets no push credential.
+        env:
+          STREAMLIT_PUSH_TOKEN: ""
+          STREAMLIT_DEPLOY_KEY: ""
         run: |
           set -o pipefail
           python3 scripts/verify-streamlit-runtime.py streamlit-app 2>&1 | tee verified.txt
@@ -273,6 +281,10 @@ jobs:
       # deployed app with no change in this repository. This runs the staged app
       # through Streamlit's own runtime.
       - name: Exercise the staged app in Streamlit's real runtime
+        # Installs and executes separately sourced code: it gets no push credential.
+        env:
+          STREAMLIT_PUSH_TOKEN: ""
+          STREAMLIT_DEPLOY_KEY: ""
         run: |
           set -o pipefail
           python -m pip install --quiet --disable-pip-version-check -r streamlit-app/requirements.txt
@@ -395,7 +407,8 @@ jobs:
             "${expect[@]}" \
             --into published \
             --commit-out published-commit.txt 2>&1 | tee published.txt
-          python3 scripts/verify-streamlit-runtime.py published 2>&1 | tee -a published.txt
+          # The deployed copy is separately sourced code: run it without the push credentials.
+          env -u STREAMLIT_PUSH_TOKEN -u STREAMLIT_DEPLOY_KEY python3 scripts/verify-streamlit-runtime.py published 2>&1 | tee -a published.txt
           # Reached only when both commands above succeeded: `bash -e` aborts the step on
           # the first failure, and `pipefail` makes a failed left-hand side of a pipeline
           # count. The summary reads this file instead of inferring a verdict from the
