@@ -80,13 +80,9 @@ on:
         required: false
         default: https://lifeinsurancebrokeradvocate.com/tools/health-class-predictor
       streamlit_ref:
-        description: Branch, tag or full commit SHA of streamlit_repo to verify
+        description: Branch, tag or full commit SHA of richardparslow-commits/health_app.py to verify
         required: false
         default: main
-      streamlit_repo:
-        description: Repository whose deployed wrapper is verified against the build
-        required: false
-        default: richardparslow-commits/health_app.py
 
 permissions:
   contents: read
@@ -204,7 +200,7 @@ jobs:
       - name: Check out the deployed repository at one commit
         id: deployed
         env:
-          REPO: ${{ inputs.streamlit_repo || 'richardparslow-commits/health_app.py' }}
+          REPO: richardparslow-commits/health_app.py
           REF: ${{ inputs.streamlit_ref || 'main' }}
         run: |
           set -o pipefail
@@ -285,7 +281,7 @@ jobs:
       - name: Check out the deployed repository at one commit
         id: deployed
         env:
-          REPO: ${{ inputs.streamlit_repo || 'richardparslow-commits/health_app.py' }}
+          REPO: richardparslow-commits/health_app.py
           REF: ${{ inputs.streamlit_ref || 'main' }}
         run: |
           set -o pipefail
