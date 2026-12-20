@@ -77,6 +77,10 @@ jobs:
     steps:
       - name: Check out HealthClassEstimator
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # The deployed application is executed in this runner later in the
+          # job, so the job token must not be left in .git/config for it to read.
+          persist-credentials: false
 
       # The pair under test is the one Streamlit Cloud is serving, fetched from
       # the deployed repository rather than rebuilt here: a canary that tested a
