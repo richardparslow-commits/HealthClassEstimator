@@ -299,17 +299,18 @@ jobs:
           cd streamlit-app
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # The branch is always rebuilt from the default branch as checked out, never
+          # adopted from the remote: anyone able to write the stable branch could
+          # otherwise pre-seed unrelated files that would ride into the review under
+          # this bot's commit. Any remote tip is only read, to compare and to lease.
+          remote_sha=""
           if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
             git fetch --quiet origin "$BRANCH"
-            git checkout --quiet -B "$BRANCH" "origin/$BRANCH"
-            echo "Adding to the branch that already carries a lift."
-          else
-            git checkout --quiet -b "$BRANCH"
-            echo "Started the branch from $base."
+            remote_sha=$(git rev-parse "origin/$BRANCH")
           fi
+          git checkout --quiet -B "$BRANCH"
+          echo "Started the branch from $base."
           cd ..
-          # Idempotent: a branch already at the target is left alone, and one that
-          # carries an older ceiling is moved to this run's.
           node scripts/streamlit-ceiling.js \
             --requirements streamlit-app/requirements.txt \
             --installed "$INSTALLED" \
@@ -318,11 +319,21 @@ jobs:
           git add requirements.txt
           if git diff --cached --quiet; then
             echo "pushed=false" >> "$GITHUB_ENV"
-            echo "The branch already carries this ceiling, so there is nothing to push."
+            echo "The default branch already carries this ceiling, so there is nothing to push."
           else
             git commit --quiet -m "Raise the Streamlit ceiling for Streamlit ${INSTALLED}"
-            git push --quiet --set-upstream origin "$BRANCH"
-            echo "pushed=true" >> "$GITHUB_ENV"
+            if [ -n "$remote_sha" ] && git diff --quiet "$remote_sha" HEAD; then
+              # The remote branch already has exactly this tree; leave it alone.
+              echo "pushed=false" >> "$GITHUB_ENV"
+              echo "The branch already carries this ceiling, so there is nothing to push."
+            else
+              if [ -n "$remote_sha" ]; then
+                git push --quiet --force-with-lease="$BRANCH:$remote_sha" --set-upstream origin "$BRANCH"
+              else
+                git push --quiet --set-upstream origin "$BRANCH"
+              fi
+              echo "pushed=true" >> "$GITHUB_ENV"
+            fi
           fi
 
       - name: Open or update the pull request
