@@ -325,6 +325,20 @@ jobs:
           # a step must not behave differently on the shell that happens to run it.
           set -euo pipefail
           : "${SOURCE_SHA:?the source commit is missing — the deployed commit would name nothing}"
+          # The staged checkout has since executed code the deployed repository supplies (the
+          # wrapper is imported by the verifiers above), and an import is not a sandbox: that
+          # code could have rewritten the artifact and its manifest into a self-consistent
+          # pair that the verifiers then judged. The canonical pair is the one built and
+          # judged in this workspace, outside that checkout, so it is compared with the
+          # staged copies here — after the last step that ran the checkout's code and
+          # before anything is staged, committed or pushed.
+          for pair_file in app_embedded.html app_embedded.manifest.json; do
+            if ! cmp -s "$pair_file" "streamlit-app/$pair_file"; then
+              echo "::error::streamlit-app/$pair_file differs from the $pair_file built and judged by this run. Code executed from the deployed repository's checkout may have rewritten it after it was staged; nothing has been pushed."
+              exit 1
+            fi
+          done
+          echo "The staged pair is byte for byte the canonical build."
           cd streamlit-app
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
