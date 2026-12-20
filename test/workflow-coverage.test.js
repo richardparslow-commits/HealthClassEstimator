@@ -305,6 +305,38 @@ const nestedJobIf = makeRepo("nested-job-if", {
 });
 equal(run(nestedJobIf).status, 1, "job-level if: false prevents all steps from executing");
 
+/* --- direct invocations and complete job reachability --------------------- */
+
+for (const [label, command, expected] of [
+  ["printed-command", "echo npm run test:beta", 1],
+  ["printed-filename", "echo test/beta.test.js", 1],
+  ["read-filename", "cat test/beta.test.js", 1],
+  ["direct-invocation", "node test/beta.test.js", 0],
+  ["named-invocation", "npm run test:beta", 0],
+]) {
+  const repo = makeRepo("invocation-" + label, {
+    workflows: { "ci.yml": ["on:", "  push:", "jobs:", "  verify:", "    steps:", "      - run: npm test", "      - run: " + command].join("\n") + "\n" },
+    scripts: SUITES,
+    files: ["beta"],
+  });
+  equal(run(repo).status, expected, label + " has the expected coverage verdict");
+}
+
+const truthyString = makeRepo("truthy-string", {
+  workflows: { "ci.yml": ["on:", "  push:", "jobs:", "  verify:", "    steps:", "      - run: npm test", "      - if: ${{ 'false' }}", "        run: npm run test:beta"].join("\n") + "\n" },
+  scripts: SUITES,
+  files: ["beta"],
+});
+equal(run(truthyString).status, 0, "a nonempty single-quoted expression string is truthy");
+
+const disabledJobResult = auditCoverage({
+  dir: path.join(falseJob, "workflows"),
+  packagePath: path.join(falseJob, "package.json"),
+  testDir: path.join(falseJob, "test"),
+});
+equal(disabledJobResult.uncovered.map(({ suite }) => suite.name).join(","), "test,test:beta",
+  "every step of a disabled job is uncovered, not just its first step");
+
 /* --- a longer script name is a different suite --------------------------- */
 
 const prefix = makeRepo("prefix", {
