@@ -115,5 +115,15 @@
         ]
       }
     }
+  ],
+  "renderTimeScripts": [
+    {
+      "id": "navigation-and-limitations",
+      "element": "<script>\n(function () {\n  var nav = document.getElementById('steps-nav');\n  function revealActiveStep() {\n    var active = nav.querySelector('[aria-current=\"step\"]');\n    if (!active) return;\n    var left = active.offsetLeft;\n    var right = left + active.offsetWidth;\n    if (left < nav.scrollLeft) nav.scrollLeft = Math.max(0, left - 12);\n    else if (right > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = right - nav.clientWidth + 12;\n  }\n  revealActiveStep();\n  new MutationObserver(revealActiveStep).observe(nav, { childList: true });\n  window.addEventListener('resize', revealActiveStep);\n\n  var disclaimer = document.getElementById('guardrail-line');\n  if (disclaimer) {\n    var limitations = document.createElement('details');\n    limitations.className = 'estimator-limitations';\n    var summary = document.createElement('summary');\n    summary.textContent = 'Preliminary estimate — important limitations';\n    disclaimer.before(limitations);\n    limitations.append(summary, disclaimer);\n    var mobile = window.matchMedia('(max-width: 640px)');\n    function fitLimitations() { limitations.open = !mobile.matches; }\n    fitLimitations();\n    mobile.addEventListener('change', fitLimitations);\n  }\n})();\n</script>"
+    },
+    {
+      "id": "contact-navigation",
+      "element": "<script>\n(function () {\n  document.querySelectorAll('#ack-contact, .footer-cta').forEach(function (link) {\n    link.addEventListener('click', function (click) {\n      if (click.button !== 0 || click.metaKey || click.ctrlKey || click.shiftKey || click.altKey) return;\n      click.preventDefault();\n      window.parent.postMessage('hce-open-contact', '*');\n    });\n  });\n})();\n</script>"
+    }
   ]
 }

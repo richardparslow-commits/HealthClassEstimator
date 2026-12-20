@@ -538,6 +538,52 @@ const stale=build.replace("const Engine =","const Engine = /* cached-copy */");
 const stalePage='<html><body><iframe srcDoc="'+entityEscape(stale)+'"></iframe></body></html>';
 const livePage='<html><body><iframe srcDoc="'+entityEscape(build)+'"></iframe></body></html>';
 const nonceOf=(target)=>{try{return new URL(target,"http://127.0.0.1").searchParams.get("hce-parity");}catch{return null;}};
+
+// 13. Strict scripts: hold the embedded executable elements to the exact
+// canonical or fully declared sequence. Carry the normal release and commit
+// metadata so a negative fixture cannot pass merely by failing another check.
+const {extractScriptBlocks,undeclaredScripts}=require("../scripts/check-consumer-parity.js");
+const strictPage=(doc,outer="")=>'<html><body><main>'+pageChrome+'</main>'+outer+'<iframe id="health-class-estimator" srcDoc="'+entityEscape(doc)+'"></iframe></body></html>';
+function strictCheck(name,doc,expected,outer=""){
+  const result=check(write("strict-"+name+".html",strictPage(doc,outer)),buildPath,[...declared,"--strict-scripts","--json"]);
+  const verdict=JSON.parse(result.out);
+  equal(result.status,expected,name+" has the expected strict exit status");
+  equal(verdict.release.problems.length,0,name+" has valid release claims");
+  equal(verdict.stated.problems.length,0,name+" has a valid deployment stamp");
+  equal(verdict.strictScriptProblems.length===0,expected===0,name+" is evaluated by the script guard itself");
+  return verdict;
+}
+const trusted=strictCheck("legitimate",declaredDocument,0);
+equal(trusted.declarations.problems.length,0,"the legitimate fixture also passes the declared adaptations");
+strictCheck("outer-page-script",declaredDocument,0,"<script>/* page chrome fixture */</script>");
+equal(undeclaredScripts(build,build,null).length,0,"the canonical build passes without declarations");
+equal(undeclaredScripts(declaredDocument,build,declaration).length,0,"the whole declared script sequence passes");
+
+const line=declaration.adaptations.find(a=>a.id==="result-contact-card").inserts.lines[0];
+const extraScript="<script>\n"+line+"\n/* unexpected fixture code */ void 0;\n</script>";
+const prefixUnchanged=strictCheck("extra-after-composition",declaredDocument+extraScript,1);
+equal(prefixUnchanged.declarations.problems.length,0,"the strict guard catches a script beyond the otherwise valid composition");
+strictCheck("extra-before-body-close",declaredDocument.replace("</body>",extraScript+"</body>"),1);
+strictCheck("foreign-inline",declaredDocument+"<script>/* extra fixture */ void 0;</script>",1);
+const known=extractScriptBlocks(declaredDocument);
+ok(known.length>0,"the trusted document contains script blocks");
+const complete=declaredDocument.match(/<script>[\s\S]*?<\/script>/)[0];
+strictCheck("duplicate-known-block",declaredDocument+complete,1);
+strictCheck("modified-opening-tag",declaredDocument.replace("<script>",'<script type="application/json">'),1);
+strictCheck("external-element",declaredDocument+'<script src="/unexpected-fixture.js"></script>',1);
+strictCheck("unterminated-element",declaredDocument+"<script>/* unfinished fixture */",1);
+strictCheck("partial-declared-block",declaredDocument+"<script>"+known.find(b=>b.includes(line.trim()))+"\n/* additional fixture */</script>",1);
+strictCheck("undeclared-render-time-adapter",sourceOf(declaredDocument),1);
+const tail=declaration.renderTimeScripts.map(item=>item.element);
+equal(tail.length,2,"the current website has two explicitly reviewed render-time scripts");
+const withTail=declaredDocument.replace("</body>",tail.join("\n")+"\n</body>");
+strictCheck("reviewed-render-time-scripts",withTail,0);
+strictCheck("partial-render-time-tail",declaredDocument.replace("</body>",tail[0]+"</body>"),1);
+strictCheck("modified-render-time-script",withTail.replace(tail[1],tail[1].replace("</script>","/* changed fixture */</script>")),1);
+strictCheck("reordered-render-time-scripts",declaredDocument.replace("</body>",tail.slice().reverse().join("\n")+"</body>"),1);
+ok(undeclaredScripts(declaredDocument.replace(complete,""),build,declaration).length>0,"a missing expected script cannot pass");
+ok(/--strict-scripts/.test(parityWorkflow),"the consumer parity workflow enables strict mode");
+
 (async()=>{
   const requests=[];let reply;
   const server=http.createServer((req,res)=>{requests.push({url:req.url,headers:req.headers});reply(res);});

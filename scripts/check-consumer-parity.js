@@ -373,14 +373,33 @@ const ANY_SCRIPT = /<\s*script\b[^>]*>([\s\S]*?)<\/\s*script\s*>/gi;
 function extractScriptBlocks(html) {
   return [...String(html).matchAll(ANY_SCRIPT)].map((m) => m[1].trim());
 }
+// Compare complete script elements in document order, not just their text.
+// The opening tag is part of the executable contract (e.g. src and type).
+// Include an unterminated final element so it cannot disappear from the check.
+function scriptElements(html) {
+  return [...String(html).matchAll(/<\s*script\b[^>]*>[\s\S]*?(?:<\/\s*script\s*>|$)/gi)].map((m) => m[0]);
+}
 function undeclaredScripts(consumerHtml, buildHtml, declared) {
-  const buildBlocks = new Set(extractScriptBlocks(buildHtml));
-  const declaredLines = (declared?.adaptations ?? []).flatMap((a) => a.inserts?.lines ?? []).map((l) => l.trim());
+  const problems = [];
+  const expectedDocument = declared?.adaptations?.length
+    ? composeDeclared(buildHtml, declared.adaptations, problems)
+    : buildHtml;
+  if (problems.length) return problems.map((problem) => "Cannot establish declared script baseline: " + problem);
+  const expected = scriptElements(expectedDocument);
+  const actual = scriptElements(consumerHtml);
+  // The reviewed site inserts these complete elements at render time. Permit
+  // the composed document alone or the complete declared tail, in order.
+  const tail = declared?.renderTimeScripts ?? [];
+  if (!Array.isArray(tail) || tail.some((item) => typeof item?.element !== "string" || scriptElements(item.element).length !== 1 || scriptElements(item.element)[0] !== item.element)) {
+    return ["Invalid render-time script declaration"];
+  }
+  if (actual.length > expected.length) expected.push(...tail.map((item) => item.element));
   const bad = [];
-  for (const block of extractScriptBlocks(consumerHtml)) {
-    if (buildBlocks.has(block)) continue;
-    if (declaredLines.length && block.split("\n").some((l) => declaredLines.includes(l.trim()))) continue;
-    bad.push(block.slice(0, 200));
+  for (let i = 0; i < Math.max(expected.length, actual.length); i++) {
+    if (actual[i] === expected[i]) continue;
+    // Report only the ordinal and nature of the mismatch, not unknown script content.
+    const kind = i >= expected.length ? "unexpected" : i >= actual.length ? "missing" : "changed or reordered";
+    bad.push("Script element " + (i + 1) + ": " + kind);
   }
   return bad;
 }
@@ -453,6 +472,7 @@ function loadDeclarations(target, explicit) {
   return {
     file: relative.startsWith("..") ? file : relative,
     adaptations: declared.adaptations ?? [],
+    renderTimeScripts: declared.renderTimeScripts ?? [],
     releaseClaims: declared.releaseClaims ?? [],
     deployment: declared.deployment ?? null,
   };
@@ -833,7 +853,7 @@ function report(results, meta) {
   const strictProblems = meta.strictScriptProblems ?? [];
   const ok = critical.length === 0 && !byteMismatch && problems.length === 0 && deploymentProblems.length === 0 && statedProblems.length === 0 && releaseProblems.length === 0 && strictProblems.length === 0;
   if (meta.json) {
-    console.log(JSON.stringify({ consumer: meta.consumer, build: meta.build, how: meta.how, readFrom: meta.readFrom ?? null, expectIdentical: meta.expectIdentical, documentIdentical: meta.documentIdentical, declarations: meta.declarationFile ? { file: meta.declarationFile, ids: meta.declarationIds, exact: meta.declarationExact, composed: meta.declarationComposed, problems, notes: meta.declarationNotes } : null, release: meta.release ? { build: meta.release.version, checked: meta.release.checked, problems: releaseProblems } : null, deployment: meta.deployment ? { repo: meta.deployment.repo, commit: meta.deployment.commit, file: meta.deployment.file, identical: meta.deployment.identical, exact: meta.deployment.exact, composed: meta.deployment.composed, problems: deploymentProblems } : null, stated: meta.stated ? { id: meta.stated.id, repo: meta.stated.repo, commit: meta.stated.commit, from: meta.stated.from, state: meta.stated.state, problems: statedProblems } : null, results, ok }, null, 2));
+    console.log(JSON.stringify({ consumer: meta.consumer, build: meta.build, how: meta.how, readFrom: meta.readFrom ?? null, expectIdentical: meta.expectIdentical, documentIdentical: meta.documentIdentical, declarations: meta.declarationFile ? { file: meta.declarationFile, ids: meta.declarationIds, exact: meta.declarationExact, composed: meta.declarationComposed, problems, notes: meta.declarationNotes } : null, release: meta.release ? { build: meta.release.version, checked: meta.release.checked, problems: releaseProblems } : null, deployment: meta.deployment ? { repo: meta.deployment.repo, commit: meta.deployment.commit, file: meta.deployment.file, identical: meta.deployment.identical, exact: meta.deployment.exact, composed: meta.deployment.composed, problems: deploymentProblems } : null, stated: meta.stated ? { id: meta.stated.id, repo: meta.stated.repo, commit: meta.stated.commit, from: meta.stated.from, state: meta.stated.state, problems: statedProblems } : null, results, strictScriptProblems: strictProblems, ok }, null, 2));
     return ok;
   }
   console.log("Consumer : " + meta.consumer);
@@ -904,8 +924,8 @@ function report(results, meta) {
     console.log("       The underwriting comparison above still stands, and a page that is not this build");
     console.log("       cannot be excused by matching underwriting logic.");
   } else if (strictProblems.length) {
-    console.log("FAIL — the consumer carries undeclared <script> block(s) (HCE-006):");
-    for (const s of strictProblems) console.log("       consumer only: " + JSON.stringify(s));
+    console.log("FAIL — the consumer's <script> elements differ from the trusted baseline (HCE-006):");
+    for (const s of strictProblems) console.log("       " + s);
     console.log("       A script the canonical build does not produce and no declared adaptation accounts for");
     console.log("       cannot be hidden by folding it out of the markup comparison or by appending it after");
     console.log("       the build's closing </body>. Regenerate the consumer from this build instead.");
