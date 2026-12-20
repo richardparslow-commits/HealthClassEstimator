@@ -374,6 +374,59 @@ equal(
   "and a misspelled env name stops the ceiling decision",
 );
 
+// The credential check's alert job: runs on main whether the check failed (to open or
+// update the issue) or passed (to close it), and stays off other refs so a branch
+// dispatch cannot run with the job's issues-write token.
+const credentialWorkflow = path.join(root, ".github/workflows/streamlit-credential.yml");
+const credentialAlert = readJobCondition(credentialWorkflow, "alert");
+equal(
+  runs(credentialAlert, { github: { ref: "refs/heads/main" } }, { success: false, failure: true }),
+  true,
+  "the credential alert runs on main when the check fails",
+);
+equal(
+  runs(credentialAlert, { github: { ref: "refs/heads/main" } }, { success: true }),
+  true,
+  "the credential alert also runs on main when the check passes, so it can close an open issue",
+);
+equal(
+  runs(credentialAlert, { github: { ref: "refs/heads/feature" } }, { success: false, failure: true }),
+  false,
+  "a branch dispatch does not run the credential alert on failure",
+);
+equal(
+  runs(credentialAlert, { github: { ref: "refs/heads/feature" } }, { success: true }),
+  false,
+  "nor does a branch dispatch run it on success",
+);
+equal(
+  runs(
+    { condition: credentialAlert.replace("&&", "||") },
+    { github: { ref: "refs/heads/feature" } },
+    { success: false, failure: true },
+  ),
+  true,
+  "with || instead of &&, a branch dispatch would run the alert job",
+);
+equal(
+  runs(
+    { condition: credentialAlert.replace("always()", "success()") },
+    { github: { ref: "refs/heads/main" } },
+    { success: false, failure: true },
+  ),
+  false,
+  "without always(), a failed credential check would skip the alert that reports it",
+);
+
+// The canary executes external application code; checkout must not persist its token.
+const canarySource = fs.readFileSync(canaryWorkflow, "utf8");
+const canaryJobSource = canarySource.split(/^  canary:\s*$/m)[1].split(/^  [\w-]+:\s*$/m)[0];
+const canaryCheckout = canaryJobSource.split(/^      - name: Check out HealthClassEstimator\s*$/m)[1].split(/^      - name:/m)[0];
+equal(/^          persist-credentials: false\s*$/m.test(canaryCheckout), true,
+  "the canary checkout explicitly disables credential persistence");
+equal(/^          persist-credentials: false\s*$/m.test(canaryCheckout.replace("persist-credentials: false", "persist-credentials: true")), false,
+  "enabling persistence would fail the canary checkout guard");
+
 /* --- every condition in the repository parses ----------------------------- */
 
 // A `needs.<job>.outputs.<name>` path is a cross-job contract, and a renamed output is
