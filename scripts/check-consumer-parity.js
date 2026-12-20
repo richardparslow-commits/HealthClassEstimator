@@ -374,12 +374,17 @@ function extractScriptBlocks(html) {
   return [...String(html).matchAll(ANY_SCRIPT)].map((m) => m[1].trim());
 }
 function undeclaredScripts(consumerHtml, buildHtml, declared) {
-  const buildBlocks = new Set(extractScriptBlocks(buildHtml));
-  const declaredLines = (declared?.adaptations ?? []).flatMap((a) => a.inserts?.lines ?? []).map((l) => l.trim());
+  const allowedBlocks = new Set(extractScriptBlocks(buildHtml));
+  // A block that differs from the build is accepted only when it is, in full, a script
+  // block of the build with the declared adaptations applied (the same composition
+  // verifyDeclarations holds the page to). One matching declared line inside an
+  // otherwise unrecognised block is not an explanation for the rest of that block.
+  if (declared?.adaptations?.length) {
+    for (const block of extractScriptBlocks(composeDeclared(buildHtml, declared.adaptations, []))) allowedBlocks.add(block);
+  }
   const bad = [];
   for (const block of extractScriptBlocks(consumerHtml)) {
-    if (buildBlocks.has(block)) continue;
-    if (declaredLines.length && block.split("\n").some((l) => declaredLines.includes(l.trim()))) continue;
+    if (allowedBlocks.has(block)) continue;
     bad.push(block.slice(0, 200));
   }
   return bad;
