@@ -253,7 +253,7 @@ function runCommands(text) {
       for (let j = stepStart - 1; j >= 0; j--) {
         if (isBlank(lines[j])) continue;
         if (indentOf(lines[j]) < stepIndent && /^\s*steps:\s*$/.test(lines[j])) stepsAt = j;
-        if (indentOf(lines[j]) <= stepIndent) break;
+        if (indentOf(lines[j]) < stepIndent) break;
       }
       if (stepsAt >= 0 && !falseStep) {
         const jobCol = indentOf(lines[stepsAt]);
