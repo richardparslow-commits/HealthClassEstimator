@@ -127,6 +127,184 @@ const commentedRun = run(commented);
 equal(commentedRun.status, 1, "a command named only in a comment does not count as a run");
 ok(/test:beta/.test(commentedRun.out), "and the suite it named is reported as uncovered");
 
+/* --- metadata and unreachable steps are not a run ------------------------- */
+
+for (const [label, steps] of [
+  ["a step name", ["      - name: npm run test:beta", "        run: echo hi"]],
+  ["an env value", ["      - run: echo hi", "        env:", "          NOTE: npm run test:beta"]],
+  ["an inline comment", ["      - run: echo hi # npm run test:beta"]],
+  ["an if: false step", ["      - if: false", "        run: npm run test:beta"]],
+  ["an if: false step with the key after run", ["      - run: npm run test:beta", "        if: ${{ false }}"]],
+]) {
+  const inert = makeRepo("inert-" + label.replace(/\W+/g, "-"), {
+    workflows: { "ci.yml": ["on:", "  push:", "jobs:", "  verify:", "    steps:", "      - run: npm test", ...steps].join("\n") + "\n" },
+    scripts: SUITES,
+    files: ["beta"],
+  });
+  const inertRun = run(inert);
+  equal(inertRun.status, 1, label + " does not count as running a suite");
+  ok(/test:beta {2}/.test(inertRun.out), "and test:beta is reported as uncovered for " + label);
+}
+
+const falseJob = makeRepo("false-job", {
+  workflows: { "ci.yml": ["on:", "  push:", "jobs:", "  verify:", "    if: false", "    steps:", "      - run: npm test", "      - run: npm run test:beta"].join("\n") + "\n" },
+  scripts: SUITES,
+  files: ["beta"],
+});
+equal(run(falseJob).status, 1, "a job under if: false runs nothing");
+
+const blockRun = makeRepo("block-run", {
+  workflows: { "ci.yml": ["on:", "  push:", "jobs:", "  verify:", "    steps:", "      - run: npm test", "      - name: both", "        run: |", "          echo hi", "          npm run test:beta"].join("\n") + "\n" },
+  scripts: SUITES,
+  files: ["beta"],
+});
+equal(run(blockRun).status, 0, "a command in a run: block scalar still counts");
+
+/* --- additional security tests for pentest mitigation -------------------- */
+
+// Test that `with:` parameter values don't count as execution
+const withParam = makeRepo("with-param", {
+  workflows: { "ci.yml": ["on:", "  push:", "jobs:", "  verify:", "    steps:", "      - run: npm test", "      - uses: actions/setup-node@v3", "        with:", "          note: npm run test:beta"].join("\n") + "\n" },
+  scripts: SUITES,
+  files: ["beta"],
+});
+equal(run(withParam).status, 1, "a suite name in a with: parameter does not count as execution");
+ok(/test:beta {2}/.test(run(withParam).out), "and test:beta is reported as uncovered");
+
+// Test that `if:` expression text doesn't count as execution
+const ifExpression = makeRepo("if-expression", {
+  workflows: { "ci.yml": ["on:", "  push:", "jobs:", "  verify:", "    steps:", "      - run: npm test", "      - if: github.event_name == 'push' # npm run test:beta", "        run: echo hi"].join("\n") + "\n" },
+  scripts: SUITES,
+  files: ["beta"],
+});
+equal(run(ifExpression).status, 1, "a suite name in an if: expression does not count as execution");
+
+// Test various constant-false if: conditions
+for (const [label, ifValue] of [
+  ["literal false", "false"],
+  ["expression false", "${{ false }}"],
+  ["zero", "0"],
+  ["empty string single quotes", "''"],
+  ["empty string double quotes", '""'],
+  ["null", "null"],
+  ["negated true", "!true"],
+  ["negated true with space", "! true"],
+  ["quoted false", '"false"'],
+  ["quoted false with expression", '${{ "false" }}'],
+]) {
+  const constantFalse = makeRepo("constant-false-" + label.replace(/\W+/g, "-"), {
+    workflows: { "ci.yml": ["on:", "  push:", "jobs:", "  verify:", "    steps:", "      - run: npm test", "      - if: " + ifValue, "        run: npm run test:beta"].join("\n") + "\n" },
+    scripts: SUITES,
+    files: ["beta"],
+  });
+  equal(run(constantFalse).status, 1, "if: " + ifValue + " (" + label + ") prevents execution");
+  ok(/test:beta {2}/.test(run(constantFalse).out), "and test:beta is uncovered for " + label);
+}
+
+// Test that context-dependent if: conditions are NOT filtered (they might execute)
+const contextIf = makeRepo("context-if", {
+  workflows: { "ci.yml": ["on:", "  push:", "jobs:", "  verify:", "    steps:", "      - run: npm test", "      - if: github.event_name == 'push'", "        run: npm run test:beta"].join("\n") + "\n" },
+  scripts: SUITES,
+  files: ["beta"],
+});
+equal(run(contextIf).status, 0, "a context-dependent if: condition is treated as potentially executable");
+
+// Test inline comment with quotes (should strip correctly)
+const inlineQuoted = makeRepo("inline-quoted", {
+  workflows: { "ci.yml": ["on:", "  push:", "jobs:", "  verify:", "    steps:", "      - run: npm test", '      - run: echo "test" # npm run test:beta'].join("\n") + "\n" },
+  scripts: SUITES,
+  files: ["beta"],
+});
+equal(run(inlineQuoted).status, 1, "inline comment after quoted string does not count");
+
+// Test that suite name in job-level if: false is not counted
+const jobIfFalse = makeRepo("job-if-false-metadata", {
+  workflows: { "ci.yml": ["on:", "  push:", "jobs:", "  verify:", "    steps:", "      - run: npm test", "  beta-suite:", "    if: false", "    steps:", "      - run: npm run test:beta"].join("\n") + "\n" },
+  scripts: SUITES,
+  files: ["beta"],
+});
+equal(run(jobIfFalse).status, 1, "a job with if: false does not execute its steps");
+
+// Test multiple inline comments and edge cases
+const complexInline = makeRepo("complex-inline", {
+  workflows: { "ci.yml": ["on:", "  push:", "jobs:", "  verify:", "    steps:", "      - run: npm test", "      - run: echo 'npm run test:beta' # this is just a comment about npm run test:beta"].join("\n") + "\n" },
+  scripts: SUITES,
+  files: ["beta"],
+});
+equal(run(complexInline).status, 1, "suite name in both quoted string and inline comment does not count");
+
+// Test that run: under a with: block doesn't count (not a step's run:)
+const runUnderWith = makeRepo("run-under-with", {
+  workflows: { "ci.yml": ["on:", "  push:", "jobs:", "  verify:", "    steps:", "      - run: npm test", "      - uses: some/action@v1", "        with:", "          run: npm run test:beta"].join("\n") + "\n" },
+  scripts: SUITES,
+  files: ["beta"],
+});
+equal(run(runUnderWith).status, 1, "run: under with: is not a step's run: command");
+
+// Test block scalar with inline comment in content
+const blockWithComment = makeRepo("block-with-comment", {
+  workflows: { "ci.yml": ["on:", "  push:", "jobs:", "  verify:", "    steps:", "      - run: npm test", "      - run: |", "          # This comment mentions npm run test:beta", "          echo done"].join("\n") + "\n" },
+  scripts: SUITES,
+  files: ["beta"],
+});
+equal(run(blockWithComment).status, 1, "comment inside block scalar does not count as execution");
+
+// Test that actual execution in block scalar works
+const blockWithExecution = makeRepo("block-with-execution", {
+  workflows: { "ci.yml": ["on:", "  push:", "jobs:", "  verify:", "    steps:", "      - run: npm test", "      - run: |", "          echo starting", "          npm run test:beta", "          echo done"].join("\n") + "\n" },
+  scripts: SUITES,
+  files: ["beta"],
+});
+equal(run(blockWithExecution).status, 0, "actual command in block scalar is recognized");
+
+// Test if: with expression containing suite name
+const ifWithSuiteName = makeRepo("if-with-suite-name", {
+  workflows: { "ci.yml": ["on:", "  push:", "jobs:", "  verify:", "    steps:", "      - run: npm test", "      - if: contains('npm run test:beta', 'beta')", "        run: echo hi"].join("\n") + "\n" },
+  scripts: SUITES,
+  files: ["beta"],
+});
+equal(run(ifWithSuiteName).status, 1, "suite name in if: expression does not count");
+
+// Test env: block with suite name
+const envBlock = makeRepo("env-block", {
+  workflows: { "ci.yml": ["on:", "  push:", "jobs:", "  verify:", "    steps:", "      - run: npm test", "      - run: echo hi", "        env:", "          DESCRIPTION: npm run test:beta is tested elsewhere"].join("\n") + "\n" },
+  scripts: SUITES,
+  files: ["beta"],
+});
+equal(run(envBlock).status, 1, "suite name in env: block does not count");
+
+// Test job-level env with suite name
+const jobEnv = makeRepo("job-env", {
+  workflows: { "ci.yml": ["on:", "  push:", "jobs:", "  verify:", "    env:", "      NOTE: npm run test:beta", "    steps:", "      - run: npm test"].join("\n") + "\n" },
+  scripts: SUITES,
+  files: ["beta"],
+});
+equal(run(jobEnv).status, 1, "suite name in job-level env does not count");
+
+// Test that if: ${{ false }} with extra whitespace is recognized
+const ifFalseWhitespace = makeRepo("if-false-whitespace", {
+  workflows: { "ci.yml": ["on:", "  push:", "jobs:", "  verify:", "    steps:", "      - run: npm test", "      - if: ${{  false  }}", "        run: npm run test:beta"].join("\n") + "\n" },
+  scripts: SUITES,
+  files: ["beta"],
+});
+equal(run(ifFalseWhitespace).status, 1, "if: with whitespace around false is recognized as constant false");
+
+// Test step with if: after run: (order shouldn't matter)
+const ifAfterRun = makeRepo("if-after-run-order", {
+  workflows: { "ci.yml": ["on:", "  push:", "jobs:", "  verify:", "    steps:", "      - run: npm test", "      - name: beta", "        run: npm run test:beta", "        if: false"].join("\n") + "\n" },
+  scripts: SUITES,
+  files: ["beta"],
+});
+equal(run(ifAfterRun).status, 1, "if: false after run: still prevents execution");
+
+// Test nested job with if: false at job level
+const nestedJobIf = makeRepo("nested-job-if", {
+  workflows: { "ci.yml": ["on:", "  push:", "jobs:", "  verify:", "    steps:", "      - run: npm test", "  beta-job:", "    if: ${{ false }}", "    steps:", "      - name: run beta", "        run: npm run test:beta"].join("\n") + "\n" },
+  scripts: SUITES,
+  files: ["beta"],
+});
+equal(run(nestedJobIf).status, 1, "job-level if: false prevents all steps from executing");
+
 /* --- a longer script name is a different suite --------------------------- */
 
 const prefix = makeRepo("prefix", {
