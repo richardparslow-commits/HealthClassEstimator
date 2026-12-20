@@ -40,7 +40,12 @@ jobs:
   self-test:
     runs-on: ubuntu-latest
     steps:
+      # The driver runs with an actions-write token, so it is always taken from the
+      # default branch, never from the dispatch ref. The branch to judge is still passed
+      # to the driver as --ref and is what the downstream workflows are dispatched on.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20

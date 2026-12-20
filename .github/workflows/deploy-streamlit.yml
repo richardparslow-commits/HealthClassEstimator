@@ -83,8 +83,12 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     env:
-      STREAMLIT_PUSH_TOKEN: ${{ secrets.STREAMLIT_PUSH_TOKEN }}
-      STREAMLIT_DEPLOY_KEY: ${{ secrets.STREAMLIT_DEPLOY_KEY }}
+      # The credentials are exposed only to runs on main. A manual dispatch can select any
+      # branch, and the checked-out scripts and npm commands of that branch execute in this
+      # job, so handing them the secrets would let a branch author read them. On any other
+      # ref the credentials are empty: the run stages, builds and verifies, and pushes nothing.
+      STREAMLIT_PUSH_TOKEN: ${{ github.ref == 'refs/heads/main' && secrets.STREAMLIT_PUSH_TOKEN || '' }}
+      STREAMLIT_DEPLOY_KEY: ${{ github.ref == 'refs/heads/main' && secrets.STREAMLIT_DEPLOY_KEY || '' }}
       # A scheduled run is the read-back on its own; a dispatch says so explicitly.
       VERIFY_PUBLISHED: ${{ github.event_name == 'schedule' || inputs.verify_published }}
       # The staged checkout is the tree that gets committed, and the Python checks import
