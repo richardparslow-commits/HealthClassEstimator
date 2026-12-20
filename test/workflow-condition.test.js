@@ -53,8 +53,14 @@ function throws(fn, pattern, label) {
 const COVERED = new Set();
 function runs(step, context, state = {}) {
   const condition = (typeof step === "string" ? step : step.condition).trim();
+  const result = evaluate(condition, context, state);
   COVERED.add(condition);
-  return evaluate(condition, context, state);
+  return result;
+}
+
+// Synthetic conditions must never register production coverage.
+function runsMutation(step, context, state = {}) {
+  return evaluate(typeof step === "string" ? step : step.condition, context, state);
 }
 
 /* --- the semantics this evaluator has to get right ------------------------ */
@@ -262,7 +268,7 @@ function mutant(step, from, to) {
 // and the mutant would read as correct. The clause that lets a verify-only run read the
 // deployment is the one this mutates.
 equal(
-  runs(
+  runsMutation(
     mutant(readback, "|| env.VERIFY_PUBLISHED == 'true'", "&& env.VERIFY_PUBLISHED == 'true'"),
     context({ verify: "true" }),
   ),
@@ -270,22 +276,22 @@ equal(
   "a verify dispatch stops running the read-back when its own clause becomes &&",
 );
 equal(
-  runs(mutant(readback, "||", "&&"), context({ token: "token", verify: "true" })),
+  runsMutation(mutant(readback, "||", "&&"), context({ token: "token", verify: "true" })),
   true,
   "and a run that has a token reads the deployment whatever the operator: the credential is what it reads with",
 );
 equal(
-  runs(mutant(gate, "env.VERIFY_PUBLISHED != 'true'", "env.VERIFY_PUBLISHED == 'true'"), context({ verify: "true" })),
+  runsMutation(mutant(gate, "env.VERIFY_PUBLISHED != 'true'", "env.VERIFY_PUBLISHED == 'true'"), context({ verify: "true" })),
   true,
   "a verify dispatch would trip the token gate if its negation were dropped",
 );
 equal(
-  runs(mutant(warning, "github.ref != 'refs/heads/main'", "github.ref == 'refs/heads/main'"), context({})),
+  runsMutation(mutant(warning, "github.ref != 'refs/heads/main'", "github.ref == 'refs/heads/main'"), context({})),
   true,
   "a tokenless main run would take the non-main warning if its comparison were flipped",
 );
 equal(
-  runs(
+  runsMutation(
     mutant(warning, " && env.VERIFY_PUBLISHED != 'true'", ""),
     context({ verify: "true", ref: "refs/heads/feature" }),
   ),
@@ -293,7 +299,7 @@ equal(
   "without its dispatch clause the warning would annotate a verify-only run it was not asked to publish",
 );
 equal(
-  runs(mutant(push, " && env.VERIFY_PUBLISHED != 'true'", ""), context({ token: "token", verify: "true" })),
+  runsMutation(mutant(push, " && env.VERIFY_PUBLISHED != 'true'", ""), context({ token: "token", verify: "true" })),
   true,
   "without its dispatch clause the push would publish from a verify-only dispatch",
 );
@@ -364,12 +370,12 @@ equal(runs(liftGate, { env: { STREAMLIT_PUSH_TOKEN: "token" } }), false, "and wi
 // Parsing cannot see these: both conditions are well-formed and both decide false.
 // Evaluation in a shape where the gate should run is what makes them fail here.
 equal(
-  runs({ condition: proposal.replace("ceiling_needed", "ceiling_need") }, { needs: { canary: { result: "success", outputs: { ceiling_needed: "true" } } } }),
+  runsMutation({ condition: proposal.replace("ceiling_needed", "ceiling_need") }, { needs: { canary: { result: "success", outputs: { ceiling_needed: "true" } } } }),
   false,
   "a misspelled output name stops the proposal it should have started",
 );
 equal(
-  runs({ condition: ceiling.condition.replace("env.CHANNEL", "env.CHANEL") }, { env: { CHANNEL: "latest", SELF_TEST: "false" }, steps: { check: { outcome: "success" } } }),
+  runsMutation({ condition: ceiling.condition.replace("env.CHANNEL", "env.CHANEL") }, { env: { CHANNEL: "latest", SELF_TEST: "false" }, steps: { check: { outcome: "success" } } }),
   false,
   "and a misspelled env name stops the ceiling decision",
 );
@@ -400,7 +406,7 @@ equal(
   "nor does a branch dispatch run it on success",
 );
 equal(
-  runs(
+  runsMutation(
     { condition: credentialAlert.replace("&&", "||") },
     { github: { ref: "refs/heads/feature" } },
     { success: false, failure: true },
@@ -409,7 +415,7 @@ equal(
   "with || instead of &&, a branch dispatch would run the alert job",
 );
 equal(
-  runs(
+  runsMutation(
     { condition: credentialAlert.replace("always()", "success()") },
     { github: { ref: "refs/heads/main" } },
     { success: false, failure: true },
@@ -417,6 +423,14 @@ equal(
   false,
   "without always(), a failed credential check would skip the alert that reports it",
 );
+
+const coverageBeforeMutation = [...COVERED];
+equal(runsMutation("true", {}), true, "synthetic condition evaluates");
+equal([...COVERED], coverageBeforeMutation, "synthetic evaluation cannot register coverage");
+equal(evaluate("github.run_number >= 12", { github: { run_number: 10 } }), false, "multi-digit numeric comparison");
+equal(evaluate("contains('abc', 'z')", {}), false, "negative contains");
+equal(evaluate("startsWith('abc', 'z')", {}), false, "negative startsWith");
+equal(evaluate("endsWith('abc', 'z')", {}), false, "negative endsWith");
 
 /* --- every condition in the repository parses ----------------------------- */
 
