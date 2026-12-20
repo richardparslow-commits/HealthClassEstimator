@@ -292,7 +292,11 @@ jobs:
         # verify run in a configured repository would publish, which is the opposite of
         # what the input says and what the self-test dispatches. A run with no
         # credential at all has nothing to push with, and the gate below fails it.
-        if: ${{ (env.STREAMLIT_PUSH_TOKEN != '' || env.STREAMLIT_DEPLOY_KEY != '') && env.VERIFY_PUBLISHED != 'true' }}
+        #
+        # Only main may publish. A manual dispatch can select any branch or tag, and the
+        # ref checked out here supplies the tree that is committed to the deployed
+        # repository, so a credentialed run on another ref would ship unreviewed code.
+        if: ${{ (env.STREAMLIT_PUSH_TOKEN != '' || env.STREAMLIT_DEPLOY_KEY != '') && env.VERIFY_PUBLISHED != 'true' && github.ref == 'refs/heads/main' }}
         env:
           SOURCE_SHA: ${{ github.sha }}
           DEPLOYED_REPO: richardparslow-commits/health_app.py
