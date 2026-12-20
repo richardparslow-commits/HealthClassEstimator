@@ -199,9 +199,15 @@ const isBlank = (line) => !line.trim() || isComment(line);
 function isConstantFalse(value) {
   let text = stripInlineComment(value).trim();
   const quoted = text.match(/^(['"])(.*)\1$/);
-  if (quoted && quoted[2].trim() !== "") text = quoted[2].trim(); // YAML-quoted: `"false"`
-  text = text.replace(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/, "$1").trim();
-  return /^(false|0|''|""|null|!\s*true)$/.test(text);
+  if (quoted) text = quoted[2].trim();
+  const expression = text.match(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/);
+  if (expression) {
+    text = expression[1].trim();
+    // Double-quoted expression literals are invalid, not Boolean false.
+    // Invalid literal expressions cannot establish coverage.
+    if (/^"[^"]*"$/.test(text)) return true;
+  }
+  return /^(?:false|0(?:\.0+)?|''|null|!\s*true)?$/i.test(text);
 }
 
 // Whether a sibling `if:` at key column `col`, among lines [from, to), is constant false.
@@ -275,13 +281,15 @@ function runCommands(text) {
   return out;
 }
 
+// Only direct standalone invocations count, not text printed or filenames mentioned.
 function runsSuite(workflow, suite) {
-  const lines = runCommands(workflow.text);
-  const script = suite.name === "test" ? /(^|[^\w-])npm (run )?test(?![\w:-])/ : null;
-  if (script && lines.some((line) => script.test(line))) return true;
-  const named = new RegExp("npm run " + suite.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?![\\w:-])");
-  if (lines.some((line) => named.test(line))) return true;
-  return suite.files.some((file) => lines.some((line) => new RegExp("(?:^|[^\\w./-])" + file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?![\\w-])").test(line)));
+  const lines = runCommands(workflow.text).map((line) => line.trim());
+  const tokens = lines.map((line) => line.split(/\s+/));
+  return tokens.some((args) =>
+    (suite.name === "test" && args.length === 2 && args[0] === "npm" && args[1] === "test") ||
+    (args.length === 3 && args[0] === "npm" && args[1] === "run" && args[2] === suite.name) ||
+    (args.length === 2 && /^(node|python3?)$/.test(args[0]) && suite.files.includes(args[1]))
+  );
 }
 
 /* --- the verdict ----------------------------------------------------------- */
