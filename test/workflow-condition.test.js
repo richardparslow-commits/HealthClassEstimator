@@ -208,7 +208,7 @@ const shapes = [
   {
     name: "a push on another ref with the deploy key",
     context: context({ key: "KEY", ref: "refs/heads/feature" }),
-    runs: { readback: true, gate: false, warning: false, summary: true, push: true },
+    runs: { readback: true, gate: false, warning: false, summary: true, push: false },
   },
   {
     name: "a push on another ref without any credential",
