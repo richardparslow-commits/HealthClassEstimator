@@ -189,5 +189,99 @@ ok(
   "the generated review is given the run it has to link"
 );
 
+/* --- execute the actual proposal step against a disposable bare remote ----- */
+
+const proposalStep = workflow.split("      - name: Put the lift on a branch\n")[1]
+  .split("\n      - name: Open or update the pull request")[0]
+  .split("        run: |\n")[1].split("\n").map((line) => line.replace(/^ {10}/, "")).join("\n");
+const workspace = path.join(scratch, "proposal");
+fs.mkdirSync(path.join(workspace, "scripts"), { recursive: true });
+fs.copyFileSync(path.join(root, "scripts/streamlit-ceiling.js"), path.join(workspace, "scripts/streamlit-ceiling.js"));
+const remote = path.join(scratch, "remote.git");
+const seed = path.join(scratch, "seed");
+const branch = "canary/streamlit-ceiling";
+const ref = "refs/heads/" + branch;
+const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+  GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid" };
+const git = (cwd, ...args) => execFileSync("git", args, { cwd, env: gitEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+git(scratch, "init", "--bare", "--initial-branch=main", remote);
+git(scratch, "clone", remote, seed);
+fs.writeFileSync(path.join(seed, "requirements.txt"), PIN);
+fs.writeFileSync(path.join(seed, "app.py"), "# trusted base\n");
+git(seed, "add", ".");
+git(seed, "commit", "-m", "base");
+git(seed, "push", "origin", "main");
+const baseSha = git(seed, "rev-parse", "HEAD");
+const remoteTip = () => git(scratch, "--git-dir=" + remote, "rev-parse", ref);
+const remoteDiff = () => git(scratch, "--git-dir=" + remote, "diff", "--name-only", baseSha, ref);
+const deployed = path.join(workspace, "streamlit-app");
+
+function propose(installed, configure = () => {}) {
+  fs.rmSync(deployed, { recursive: true, force: true });
+  git(workspace, "clone", "--depth=1", "--single-branch", "file://" + remote, deployed);
+  configure(deployed);
+  const envFile = path.join(workspace, "github-env");
+  fs.writeFileSync(envFile, "");
+  const result = require("node:child_process").spawnSync("bash", ["-c", proposalStep], {
+    cwd: workspace, env: { ...gitEnv, GITHUB_ENV: envFile, BRANCH: branch, INSTALLED: installed,
+      RUN_URL: "https://github.com/o/r/actions/runs/1", DEPLOYED_REPO: "o/r", DEPLOYED_SHA: baseSha },
+    encoding: "utf8",
+  });
+  return { status: result.status, out: result.stdout, err: result.stderr, env: fs.readFileSync(envFile, "utf8") };
+}
+
+let proposal = propose("2.0.0");
+equal(proposal.status, 0, "a fresh proposal is pushed: " + proposal.err);
+equal(remoteDiff(), "requirements.txt", "a fresh proposal modifies only requirements");
+const cleanTip = remoteTip();
+equal(git(scratch, "--git-dir=" + remote, "rev-parse", ref + "^"), baseSha, "the proposal is based directly on the trusted default");
+proposal = propose("2.0.0");
+equal(proposal.status, 0, "an identical proposal is reusable: " + proposal.err);
+equal(remoteTip(), cleanTip, "an identical proposal does not move the existing branch");
+ok(!proposal.env.includes("pushed=true"), "the identical proposal does not report a push");
+
+git(seed, "fetch", "origin", ref);
+git(seed, "checkout", "-B", branch, "FETCH_HEAD");
+fs.writeFileSync(path.join(seed, "unrelated.txt"), "fixture only\n");
+git(seed, "add", ".");
+git(seed, "commit", "-m", "unrelated change");
+git(seed, "push", "origin", branch);
+proposal = propose("2.0.0");
+equal(proposal.status, 0, "the reserved branch is repaired: " + proposal.err);
+equal(remoteDiff(), "requirements.txt", "unrelated content is removed from the proposed diff");
+equal(git(scratch, "--git-dir=" + remote, "rev-parse", ref + "^"), baseSha, "unrelated history is excluded too");
+
+git(seed, "fetch", "origin", ref);
+git(seed, "checkout", "-B", branch, "FETCH_HEAD");
+git(seed, "commit", "--allow-empty", "-m", "extra history");
+git(seed, "push", "origin", branch);
+const extraTip = remoteTip();
+proposal = propose("2.0.0");
+equal(proposal.status, 0, "a same-tree tip with extra history is repaired: " + proposal.err);
+ok(remoteTip() !== extraTip, "same tree alone is not enough to reuse a tip");
+equal(git(scratch, "--git-dir=" + remote, "rev-parse", ref + "^"), baseSha, "the replacement has the trusted parent");
+
+proposal = propose("3.0.0", (checkout) => {
+  const hook = path.join(checkout, ".git", "hooks", "pre-push");
+  fs.writeFileSync(hook, "#!/bin/sh\n" +
+    "git --git-dir=" + JSON.stringify(remote) + " update-ref " + ref + " " + baseSha + "\n");
+  fs.chmodSync(hook, 0o755);
+});
+ok(proposal.status !== 0, "a concurrent remote update rejects the leased push");
+equal(remoteTip(), baseSha, "the concurrent writer's tip is not overwritten");
+
+proposal = propose("2.0.0");
+equal(proposal.status, 0, "a lift can be proposed again after a race: " + proposal.err);
+proposal = propose("1.67.0");
+equal(proposal.status, 0, "an obsolete proposal is reset when no lift is needed: " + proposal.err);
+equal(remoteTip(), baseSha, "the reserved branch contains no stale changes when no lift is needed");
+ok(proposal.env.includes("needed=false"), "no lift is reported");
+
+git(scratch, "--git-dir=" + remote, "update-ref", "-d", ref);
+proposal = propose("1.67.0");
+equal(proposal.status, 0, "no-lift run without a branch succeeds: " + proposal.err);
+equal(git(scratch, "--git-dir=" + remote, "for-each-ref", "--format=%(refname)", ref), "", "no empty proposal branch is created");
+
 fs.rmSync(scratch, { recursive: true, force: true });
 console.log("Passed " + checks + " Streamlit ceiling assertions.");
