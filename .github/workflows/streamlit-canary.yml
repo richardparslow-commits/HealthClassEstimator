@@ -254,6 +254,30 @@ jobs:
         with:
           node-version: 20
 
+      # The canary job executes the newest Streamlit and the fetched application,
+      # so the version it reports is not trusted by itself. Before any credential
+      # is used, confirm from PyPI's registry metadata (data only, nothing is
+      # installed or executed here) that the reported value is a plain stable
+      # release that exists and has not been yanked.
+      - name: Re-verify the reported Streamlit release against PyPI
+        env:
+          INSTALLED: ${{ needs.canary.outputs.installed }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$INSTALLED" | grep -Eq '^[0-9]+(\.[0-9]+){1,3}$'; then
+            echo "::error::The canary reported '$INSTALLED', which is not a plain stable release number, so no proposal will be made."
+            exit 1
+          fi
+          curl --fail --silent --show-error --max-time 30 \
+            "https://pypi.org/pypi/streamlit/${INSTALLED}/json" > pypi-release.json
+          if ! jq -e --arg v "$INSTALLED" \
+            '.info.version == $v and ((.urls | length) > 0) and (all(.urls[]; .yanked == false))' \
+            pypi-release.json >/dev/null; then
+            echo "::error::PyPI does not list Streamlit $INSTALLED as a published, non-yanked release, so no proposal will be made."
+            exit 1
+          fi
+          echo "PyPI confirms Streamlit $INSTALLED is a published, non-yanked release."
+
       - name: Fail when a warranted lift cannot be proposed
         if: ${{ env.STREAMLIT_PUSH_TOKEN == '' }}
         env:
@@ -271,7 +295,7 @@ jobs:
 
       # The review describes what the pull request actually changes, so the pin is
       # read from the deployed repository's default branch — not from the branch
-      # this job reuses. A second green run for a newer release therefore replaces
+      # this job rebuilds. A second green run for a newer release therefore replaces
       # the proposal rather than adding a stale one beside it: the diff stays one
       # base-to-target change, and the text keeps naming that same change.
       - name: Put the lift on a branch
@@ -299,31 +323,57 @@ jobs:
           cd streamlit-app
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
-            git fetch --quiet origin "$BRANCH"
-            git checkout --quiet -B "$BRANCH" "origin/$BRANCH"
-            echo "Adding to the branch that already carries a lift."
-          else
-            git checkout --quiet -b "$BRANCH"
-            echo "Started the branch from $base."
+          # The reserved proposal branch is rebuilt from the checked-out default
+          # commit. Its remote tip is evidence for the lease, never a checkout.
+          base_sha=$(git rev-parse HEAD)
+          ref="refs/heads/$BRANCH"
+          remote_tip=$(git ls-remote --heads origin "$ref")
+          remote_sha=$(printf '%s\n' "$remote_tip" | cut -f1)
+          if [ -n "$remote_sha" ]; then
+            git fetch --quiet --no-tags origin "$ref"
+            if [ "$(git rev-parse FETCH_HEAD)" != "$remote_sha" ]; then
+              echo "::error::The proposal branch changed while it was being fetched."
+              exit 1
+            fi
           fi
+          git checkout --quiet -B "$BRANCH" "$base_sha"
+          echo "Started the branch from $base."
           cd ..
-          # Idempotent: a branch already at the target is left alone, and one that
-          # carries an older ceiling is moved to this run's.
           node scripts/streamlit-ceiling.js \
             --requirements streamlit-app/requirements.txt \
             --installed "$INSTALLED" \
             --apply
           cd streamlit-app
           git add requirements.txt
-          if git diff --cached --quiet; then
-            echo "pushed=false" >> "$GITHUB_ENV"
-            echo "The branch already carries this ceiling, so there is nothing to push."
+          if ! git diff --cached --quiet; then
+            if [ "$(git diff --cached --name-only)" != "requirements.txt" ]; then
+              echo "::error::Unexpected files staged for the ceiling proposal."
+              exit 1
+            fi
+            git commit --quiet -m "Raise the Streamlit ceiling for Streamlit $INSTALLED"
+          fi
+          proposal_sha=$(git rev-parse HEAD)
+          echo "pushed=false" >> "$GITHUB_ENV"
+          # If the deployed pin already admits this release, remove any obsolete
+          # proposal content without creating a new empty proposal branch.
+          if [ "$proposal_sha" = "$base_sha" ] && [ -z "$remote_sha" ]; then
+            echo "The default branch already carries this ceiling; no proposal is needed."
+            exit 0
+          fi
+          if [ "$remote_sha" = "$proposal_sha" ]; then
+            :
+          elif [ -n "$remote_sha" ] && [ "$proposal_sha" != "$base_sha" ] \
+            && [ "$(git cat-file -p "$remote_sha" | sed -n '/^$/q; s/^parent //p')" = "$base_sha" ] \
+            && git diff --quiet "$remote_sha" "$proposal_sha"; then
+            # Identical trees are reusable only with the exact trusted parent.
+            proposal_sha="$remote_sha"
           else
-            git commit --quiet -m "Raise the Streamlit ceiling for Streamlit ${INSTALLED}"
-            git push --quiet --set-upstream origin "$BRANCH"
+            # An empty expected SHA also protects creation: a concurrent writer
+            # cannot create the branch between our observation and this push.
+            git push --quiet --force-with-lease="$ref:$remote_sha" origin "HEAD:$ref"
             echo "pushed=true" >> "$GITHUB_ENV"
           fi
+          echo "proposal_sha=$proposal_sha" >> "$GITHUB_ENV"
 
       - name: Open or update the pull request
         env:
@@ -332,8 +382,18 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          existing=$(gh pr list --repo "$DEPLOYED_REPO" --head "$BRANCH" --state open \
-            --json number,url --jq '.[0].url // empty')
+          if [ "$needed" != "true" ]; then
+            echo "### Ceiling lift no longer needed" >> "$GITHUB_STEP_SUMMARY"
+            echo "The deployed pin already admits Streamlit $INSTALLED, so no review was opened." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          current=$(git -C streamlit-app ls-remote --heads origin "refs/heads/$BRANCH" | cut -f1)
+          if [ "$current" != "$proposal_sha" ]; then
+            echo "::error::The proposal branch changed before the review could be opened."
+            exit 1
+          fi
+          existing=$(gh pr list --repo "$DEPLOYED_REPO" --head "$BRANCH" --base "$base" --state open \
+            --json url,isCrossRepository --jq '[.[] | select(.isCrossRepository == false)] | .[0].url // empty')
           if [ -n "$existing" ]; then
             echo "### Ceiling lift already proposed" >> "$GITHUB_STEP_SUMMARY"
             echo "Open review: $existing" >> "$GITHUB_STEP_SUMMARY"
@@ -345,11 +405,6 @@ jobs:
               gh pr comment "$existing" --repo "$DEPLOYED_REPO" \
                 --body "The canary passed again on Streamlit ${INSTALLED}, and this run moved the branch to the ceiling above it: ${RUN_URL}"
             fi
-            exit 0
-          fi
-          if [ "$needed" != "true" ]; then
-            echo "### Ceiling lift no longer needed" >> "$GITHUB_STEP_SUMMARY"
-            echo "The deployed pin already admits Streamlit $INSTALLED, so no review was opened." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           url=$(gh pr create --repo "$DEPLOYED_REPO" --base "$base" --head "$BRANCH" \

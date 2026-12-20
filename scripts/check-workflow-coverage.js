@@ -20,9 +20,9 @@
    An exception has to be written down; a branch filter that quietly removes the
    coverage does not count as one.
 
-   A comment is not a run. Comment lines are skipped — this file and the workflows
-   are full of prose naming the commands — so an explanation of a suite cannot be
-   mistaken for an invocation of it.
+   A comment is not a run, and neither is metadata. Only the `run:` values of steps that
+   can execute are searched: comment lines, inline comments, `name:`/`env:`/`if:` text
+   and steps or jobs under a constant-false `if:` cannot satisfy the requirement.
 
    Usage:  node scripts/check-workflow-coverage.js                     # this repository
            node scripts/check-workflow-coverage.js --dir <dir> --package <package.json>
@@ -172,13 +172,124 @@ const isComment = (line) => line.trim().startsWith("#");
 // A workflow runs a suite when it invokes the script — `npm test`, `npm run test:x` —
 // or when it runs one of the files that script runs. The trailing guard keeps
 // `npm run test:build` from counting as `npm run test:builder`.
+//
+// Only the text of `run:` values counts: a suite name in `name:`, `env:`, `with:`, an
+// `if:` expression or after an inline `#` is metadata, not an invocation, and a step
+// (or job) whose `if:` is a constant false never executes what it contains.
+function stripInlineComment(text) {
+  let quote = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === "#" && (i === 0 || /\s/.test(text[i - 1]))) {
+      return text.slice(0, i);
+    }
+  }
+  return text;
+}
+
+const indentOf = (line) => line.match(/^\s*/)[0].length;
+const isBlank = (line) => !line.trim() || isComment(line);
+
+// An `if:` that is a literal false (`false`, `${{ false }}`, `0`, `''`, `!true`) can
+// never be satisfied. Conditions that depend on a context are not judged here.
+function isConstantFalse(value) {
+  let text = stripInlineComment(value).trim();
+  const quoted = text.match(/^(['"])(.*)\1$/);
+  if (quoted) text = quoted[2].trim();
+  const expression = text.match(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/);
+  if (expression) {
+    text = expression[1].trim();
+    // Double-quoted expression literals are invalid, not Boolean false.
+    // Invalid literal expressions cannot establish coverage.
+    if (/^"[^"]*"$/.test(text)) return true;
+  }
+  return /^(?:false|0(?:\.0+)?|''|null|!\s*true)?$/i.test(text);
+}
+
+// Whether a sibling `if:` at key column `col`, among lines [from, to), is constant false.
+function hasFalseIf(lines, from, to, col) {
+  const key = /^(\s*)(-\s+)?if:\s*(.*)$/;
+  for (let i = from; i < to; i++) {
+    const match = lines[i].match(key);
+    if (match && match[1].length + (match[2] ? match[2].length : 0) === col && isConstantFalse(match[3])) return true;
+  }
+  return false;
+}
+
+// The `run:` values of a workflow that can execute, as lines of command text.
+function runCommands(text) {
+  const lines = text.split(/\r?\n/);
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const match = lines[i].match(/^(\s*)(-\s+)?run:\s*(.*)$/);
+    if (!match || isComment(lines[i])) continue;
+    const col = match[1].length + (match[2] ? match[2].length : 0);
+
+    // Enclosing step: the nearest line above, starting a list item one level out.
+    let stepStart = match[2] ? i : -1;
+    for (let j = i - 1; stepStart < 0 && j >= 0; j--) {
+      if (isBlank(lines[j])) continue;
+      if (indentOf(lines[j]) < col) {
+        if (/^\s*-\s/.test(lines[j]) && indentOf(lines[j]) + 2 === col) stepStart = j;
+        break;
+      }
+    }
+    let falseStep = false;
+    if (stepStart < 0) continue; // not a step's own `run:` (e.g. a key under `with:`)
+    {
+      const stepIndent = indentOf(lines[stepStart]);
+      let stepEnd = lines.length;
+      for (let j = stepStart + 1; j < lines.length; j++) {
+        if (!isBlank(lines[j]) && indentOf(lines[j]) <= stepIndent) { stepEnd = j; break; }
+      }
+      falseStep = hasFalseIf(lines, stepStart, stepEnd, col);
+
+      // Enclosing job: the `steps:` key above the step, and the job's own `if:`.
+      let stepsAt = -1;
+      for (let j = stepStart - 1; j >= 0; j--) {
+        if (isBlank(lines[j])) continue;
+        if (indentOf(lines[j]) < stepIndent && /^\s*steps:\s*$/.test(lines[j])) stepsAt = j;
+        if (indentOf(lines[j]) < stepIndent) break;
+      }
+      if (stepsAt >= 0 && !falseStep) {
+        const jobCol = indentOf(lines[stepsAt]);
+        let jobStart = stepsAt;
+        while (jobStart > 0 && (isBlank(lines[jobStart - 1]) || indentOf(lines[jobStart - 1]) >= jobCol)) jobStart--;
+        let jobEnd = lines.length;
+        for (let j = stepsAt + 1; j < lines.length; j++) {
+          if (!isBlank(lines[j]) && indentOf(lines[j]) < jobCol) { jobEnd = j; break; }
+        }
+        falseStep = hasFalseIf(lines, jobStart, jobEnd, jobCol);
+      }
+    }
+    if (falseStep) continue;
+
+    const value = stripInlineComment(match[3]).trim();
+    if (/^[|>][+-]?\d*$/.test(value)) {
+      for (let j = i + 1; j < lines.length; j++) {
+        if (lines[j].trim() && indentOf(lines[j]) <= col) break;
+        if (!isComment(lines[j])) out.push(stripInlineComment(lines[j]));
+      }
+    } else if (value) {
+      out.push(value);
+    }
+  }
+  return out;
+}
+
+// Only direct standalone invocations count, not text printed or filenames mentioned.
 function runsSuite(workflow, suite) {
-  const lines = workflow.text.split(/\r?\n/).filter((line) => !isComment(line));
-  const script = suite.name === "test" ? /(^|[^\w-])npm (run )?test(?![\w:-])/ : null;
-  if (script && lines.some((line) => script.test(line))) return true;
-  const named = new RegExp("npm run " + suite.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?![\\w:-])");
-  if (lines.some((line) => named.test(line))) return true;
-  return suite.files.some((file) => lines.some((line) => new RegExp("(?:^|[^\\w./-])" + file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?![\\w-])").test(line)));
+  const lines = runCommands(workflow.text).map((line) => line.trim());
+  const tokens = lines.map((line) => line.split(/\s+/));
+  return tokens.some((args) =>
+    (suite.name === "test" && args.length === 2 && args[0] === "npm" && args[1] === "test") ||
+    (args.length === 3 && args[0] === "npm" && args[1] === "run" && args[2] === suite.name) ||
+    (args.length === 2 && /^(node|python3?)$/.test(args[0]) && suite.files.includes(args[1]))
+  );
 }
 
 /* --- the verdict ----------------------------------------------------------- */
