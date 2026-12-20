@@ -32,6 +32,7 @@ implementation's behaviour, and it must not come back).
 """
 import argparse
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -64,6 +65,33 @@ print("SERVED-EXACT" if same else "SERVED-DIFFERENT")
 '''
 
 
+# The wrapper under test is separately sourced code, and an import is not a sandbox, so
+# the subprocess that imports it receives an allowlist of variables rather than the
+# caller's whole environment: a CI credential held by the parent never reaches it.
+SAFE_ENV_NAMES = (
+    "PATH",
+    "HOME",
+    "LANG",
+    "LANGUAGE",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "SYSTEMROOT",
+    "VIRTUAL_ENV",
+    "PYTHONDONTWRITEBYTECODE",
+    "PYTHONIOENCODING",
+    "PYTHONUTF8",
+)
+
+
+def sanitized_env():
+    return {
+        name: value
+        for name, value in os.environ.items()
+        if name in SAFE_ENV_NAMES or name.startswith("LC_")
+    }
+
+
 def run_health_app(directory):
     # `-B`: the successful case imports the directory it is given, which is the staged
     # checkout a release then commits. Without this the import writes
@@ -73,6 +101,7 @@ def run_health_app(directory):
         [sys.executable, "-B", "-c", IMPORT_SNIPPET, str(directory)],
         capture_output=True,
         text=True,
+        env=sanitized_env(),
     )
 
 
