@@ -264,8 +264,10 @@ const preamble = workflowText.slice(0, workflowText.indexOf("jobs:"));
 const jobEnv = workflowText.slice(workflowText.indexOf("  deploy:"));
 const event = (name, inputs = {}) => ({ github: { event_name: name, ref: "refs/heads/main" }, inputs });
 
-ok(/STREAMLIT_PUSH_TOKEN:\s*\$\{\{\s*secrets\.STREAMLIT_PUSH_TOKEN\s*\}\}/.test(jobEnv), "the token is mapped from the secret at job level");
-ok(/STREAMLIT_DEPLOY_KEY:\s*\$\{\{\s*secrets\.STREAMLIT_DEPLOY_KEY\s*\}\}/.test(jobEnv), "and so is the deploy key the release pushes with");
+ok(/STREAMLIT_PUSH_TOKEN:\s*\$\{\{[^}]*secrets\.STREAMLIT_PUSH_TOKEN[^}]*\}\}/.test(jobEnv), "the token is mapped from the secret at job level");
+ok(/STREAMLIT_DEPLOY_KEY:\s*\$\{\{[^}]*secrets\.STREAMLIT_DEPLOY_KEY[^}]*\}\}/.test(jobEnv), "and so is the deploy key the release pushes with");
+ok(/STREAMLIT_PUSH_TOKEN:\s*\$\{\{\s*github\.ref == 'refs\/heads\/main'/.test(jobEnv), "the token is exposed only to runs on main");
+ok(/STREAMLIT_DEPLOY_KEY:\s*\$\{\{\s*github\.ref == 'refs\/heads\/main'/.test(jobEnv), "and so is the deploy key");
 
 // The job's `VERIFY_PUBLISHED` is what every condition below reads, so it is rendered in
 // the three events rather than pattern-matched: the schedule has to decide it on its own,
